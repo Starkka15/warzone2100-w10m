@@ -8,6 +8,17 @@ unset(_OLD_CMAKE_MODULE_PATH)
 
 project(warzone2100)
 
+# UWP (Windows 10 Mobile): CMAKE_SYSTEM_NAME is "WindowsStore", which the
+# "Windows" checks below also match. WZ_UWP marks the places that differ.
+if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
+	set(WZ_UWP ON)
+	add_definitions(-DWZ_UWP)
+	# on-screen controls for touchscreens (src/touchcontrols.h)
+	add_definitions(-DWZ_TOUCH_CONTROLS)
+else()
+	set(WZ_UWP OFF)
+endif()
+
 include(CMakeDependentOption)
 
 OPTION(WZ_ENABLE_WARNINGS "Enable (additional) warnings" OFF)
@@ -261,7 +272,6 @@ add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
 # Set Windows-specific defines (ex. _WIN32_WINNT)
 if(CMAKE_SYSTEM_NAME MATCHES "Windows")
 	if(CMAKE_SYSTEM_NAME STREQUAL "WindowsStore")
-		message( WARNING "WindowsStore builds are not currently supported" )
 		add_definitions(-D_WIN32_WINNT=0x0A00) # Windows 10+
 	else()
 		add_definitions(-D_WIN32_WINNT=0x0601) # Windows 7+

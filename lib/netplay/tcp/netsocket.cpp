@@ -265,6 +265,8 @@ static bool setSocketInheritable(SOCKET fd, bool inheritable)
 		debug(LOG_NET, "Failed to set socket %sinheritable: %s", (inheritable ? "" : "non-"), strSockError(getSockErr()));
 		return false;
 	}
+#elif defined(WZ_UWP)
+	// an app cannot start child processes, so there is nothing to inherit a socket
 #elif defined(WZ_OS_WIN)
 	DWORD dwFlags = (inheritable) ? HANDLE_FLAG_INHERIT : 0;
 	if (::SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, dwFlags) == 0)

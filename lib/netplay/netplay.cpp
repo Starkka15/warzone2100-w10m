@@ -3096,7 +3096,11 @@ bool markAsDownloadedFile(const std::string &filename)
 	std::wstring fullFilePathUTF16(wstr_filename.data());
 	fullFilePathUTF16 += kWindowsZoneIdentifierADSSuffix;
 
+#if defined(WZ_UWP)
+	HANDLE hStream = CreateFile2(fullFilePathUTF16.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_ALWAYS, NULL);
+#else
 	HANDLE hStream = CreateFileW(fullFilePathUTF16.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+#endif
 	if(hStream == INVALID_HANDLE_VALUE)
 	{
 		// Failed to open stream

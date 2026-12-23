@@ -46,10 +46,13 @@
 	#pragma warning( disable : 4121 )
 #endif
 
-#include <SDL3/SDL.h>
+#include <SDL.h>
+#include <SDL_thread.h>
+#include <SDL_clipboard.h>
 #if defined(HAVE_SDL_VULKAN_H)
-#include <SDL3/SDL_vulkan.h>
+#include <SDL_vulkan.h>
 #endif
+#include <SDL_version.h>
 
 #if defined( _MSC_VER )
 	#pragma warning( pop )
@@ -73,6 +76,10 @@
 #include <emscripten.h>
 #endif
 
+#if defined(WZ_UWP)
+#include "platforms/w10m/uwp_helpers.h"
+#endif
+
 #include <nonstd/optional.hpp>
 using nonstd::optional;
 using nonstd::nullopt;
@@ -87,7 +94,6 @@ std::map<SDL_Scancode, KEY_CODE > SDLScancode_to_KEY_CODE;
 int realmain(int argc, char *argv[]);
 
 // the main stub which calls realmain() aka, WZ's main startup routines
-#include <SDL3/SDL_main.h>
 int main(int argc, char *argv[])
 {
 	return realmain(argc, argv);
@@ -96,6 +102,11 @@ int main(int argc, char *argv[])
 // At this time, we only have 1 window.
 static SDL_Window *WZwindow = nullptr;
 static optional<video_backend> WZbackend = video_backend::vulkan;
+
+// This SDL2 backend has one kind of fullscreen: "desktop" (borderless) fullscreen,
+// SDL_WINDOW_FULLSCREEN_DESKTOP. That is what WINDOW_MODE::fullscreen means here.
+// Changing the display's own mode is not offered: the only entry in the list of
+// fullscreen resolutions is the desktop one (nullopt).
 
 // The screen that the game window is on.
 int screenIndex = 0;
@@ -273,12 +284,6 @@ bool get_scrap(char **dst)
 
 void StartTextInput(void* pTextInputRequester, const WzTextInputRect& textInputRect)
 {
-	if (WZwindow == nullptr)
-	{
-		debug(LOG_WARNING, "StartTextInput called when window is not available");
-		return;
-	}
-
 	if (!GetTextEventsOwner)
 	{
 		SDL_Rect rect;
@@ -286,8 +291,8 @@ void StartTextInput(void* pTextInputRequester, const WzTextInputRect& textInputR
 		rect.y = textInputRect.y;
 		rect.w = textInputRect.width;
 		rect.h = textInputRect.height;
-		SDL_SetTextInputArea(WZwindow, &rect, 0);
-		SDL_StartTextInput(WZwindow);	// enable text events
+		SDL_SetTextInputRect(&rect);
+		SDL_StartTextInput();	// enable text events
 		debug(LOG_INPUT, "SDL text events started");
 	}
 	else if (pTextInputRequester != GetTextEventsOwner)
@@ -302,7 +307,7 @@ void StartTextInput(void* pTextInputRequester, const WzTextInputRect& textInputR
 	rect.y = textInputRect.y;
 	rect.w = textInputRect.width;
 	rect.h = textInputRect.height;
-	SDL_SetTextInputArea(WZwindow, &rect, 0);
+	SDL_SetTextInputRect(&rect);
 }
 
 void StopTextInput(void* pTextInputResigner)
@@ -318,44 +323,26 @@ void StopTextInput(void* pTextInputResigner)
 		debug(LOG_INPUT, "Ignoring StopTextInput call from resigner that is not the last requester (i.e. caller of StartTextInput)");
 		return;
 	}
-	if (WZwindow == nullptr)
-	{
-		debug(LOG_WARNING, "StartTextInput called when window is not available");
-		return;
-	}
-	SDL_StopTextInput(WZwindow);	// disable text events
+	SDL_StopTextInput();	// disable text events
 	GetTextEventsOwner = nullptr;
 	debug(LOG_INPUT, "SDL text events stopped");
 }
 
 bool isInTextInputMode()
 {
-	if (WZwindow == nullptr)
-	{
-		debug(LOG_WARNING, "isInTextInputMode called when window is not available");
-		return false;
-	}
 	bool result = (GetTextEventsOwner != nullptr);
-	ASSERT((SDL_TextInputActive(WZwindow) != false) == result,
-	       "How did GetTextEvents state and SDL_IsTextInputActive get out of sync?");
+	ASSERT((SDL_IsTextInputActive() != SDL_FALSE) == result, "How did GetTextEvents state and SDL_IsTextInputActive get out of sync?");
 	return result;
 }
 
 bool wzHasTouchInputDevices()
 {
-	int numDevices = 0;
-	SDL_TouchID *devices = SDL_GetTouchDevices(&numDevices);
-	if (devices == nullptr)
-	{
-		return false;
-	}
-	SDL_free(devices);
-	return numDevices > 0;
+	return SDL_GetNumTouchDevices() > 0;
 }
 
 bool wzSeemsLikeNonTouchPlatform()
 {
-	return !wzHasTouchInputDevices() || (SDL_HasScreenKeyboardSupport() == false);
+	return !wzHasTouchInputDevices() || (SDL_HasScreenKeyboardSupport() == SDL_FALSE);
 }
 
 /* Put a character into a text buffer overwriting any text under the cursor */
@@ -378,30 +365,28 @@ std::vector<optional<screeninfo>> wzAvailableResolutions()
 
 optional<screeninfo> wzGetCurrentFullscreenDisplayMode()
 {
-	screeninfo result = {};
-	if (WZwindow == nullptr)
-	{
-		debug(LOG_WARNING, "wzGetCurrentFullscreenDisplayMode called when window is not available");
-		return {};
-	}
-	SDL_DisplayID displayId = SDL_GetDisplayForWindow(WZwindow);
-	if (displayId == 0)
-	{
-		debug(LOG_WZ, "Failed to get current screen index: %s", SDL_GetError());
-		displayId = 1;
-	}
-	const SDL_DisplayMode *currentExclusiveFullscreenMode = SDL_GetWindowFullscreenMode(WZwindow);
-	if (!currentExclusiveFullscreenMode)
-	{
-		// This actually means the current setting is borderless fullscreen
-		return nullopt;
-	}
-	result.screen = displayId;
-	result.width = currentExclusiveFullscreenMode->w;
-	result.height = currentExclusiveFullscreenMode->h;
-	result.pixel_density = currentExclusiveFullscreenMode->pixel_density;
-	result.refresh_rate = currentExclusiveFullscreenMode->refresh_rate;
-	return result;
+	// always desktop (borderless) fullscreen - see the note at the top of this file
+	return nullopt;
+}
+
+#if defined(__WINRT__)
+// Rows of pixels that are drawn, whatever the display has (ANGLE's swap chain is stretched
+// to the window), and rows the interface is laid out for (fewer: larger buttons and text)
+#define WZ_WINRT_RENDER_ROWS 720
+#define WZ_WINRT_LAYOUT_ROWS 576
+// How much smaller than the window the picture is drawn (1 = the window's own pixels)
+static float wzWinRTRenderScale = 1.f;
+#endif
+
+// SDL reports the window's size as the drawable size there; ANGLE's swap chain is smaller
+void wzSDLApplyWinRTRenderScale(int* w, int* h)
+{
+#if defined(__WINRT__)
+	if (w) { *w = std::max(1, static_cast<int>(lround(static_cast<float>(*w) * wzWinRTRenderScale))); }
+	if (h) { *h = std::max(1, static_cast<int>(lround(static_cast<float>(*h) * wzWinRTRenderScale))); }
+#else
+	(void)w; (void)h;
+#endif
 }
 
 std::vector<unsigned int> wzAvailableDisplayScales()
@@ -417,6 +402,11 @@ std::vector<video_backend> wzAvailableGfxBackends()
 // EMSCRIPTEN:
 	// - Only supports OpenGL ES (WebGL) backend
 	availableBackends.push_back(video_backend::opengles);
+#elif defined(__WINRT__)
+// WINDOWS APP (UWP):
+	// - SDL only offers OpenGL ES there, through ANGLE (libEGL / libGLESv2 in the
+	//   package, drawing with Direct3D 11) - which is what the "DirectX" backend is
+	availableBackends.push_back(video_backend::directx);
 #elif defined(WZ_OS_WIN)
 // WINDOWS:
 # if defined(_M_X64) || defined(_M_IX86)
@@ -535,15 +525,39 @@ static video_backend wzGetNextFallbackGfxBackendForCurrentSystem(const video_bac
 	return next_backend;
 }
 
-bool SDL_WZBackend_GetDrawableSize(SDL_Window* window,
+void SDL_WZBackend_GetDrawableSize(SDL_Window* window,
 								   int*        w,
 								   int*        h)
 {
 	if (!WZbackend.has_value())
 	{
-		return false;
+		return;
 	}
-	return SDL_GetWindowSizeInPixels(window, w, h);
+	switch (WZbackend.value())
+	{
+#if defined(WZ_BACKEND_DIRECTX)
+		case video_backend::directx: // because DirectX is supported via OpenGLES (LibANGLE)
+#endif
+		case video_backend::opengl:
+		case video_backend::opengles:
+			SDL_GL_GetDrawableSize(window, w, h);
+			wzSDLApplyWinRTRenderScale(w, h);
+			return;
+		case video_backend::vulkan:
+#if defined(HAVE_SDL_VULKAN_H)
+			return SDL_Vulkan_GetDrawableSize(window, w, h);
+#else
+			SDL_version compiled_version;
+			SDL_VERSION(&compiled_version);
+			debug(LOG_FATAL, "The version of SDL used for compilation (%u.%u.%u) did not have the SDL_vulkan.h header", (unsigned int)compiled_version.major, (unsigned int)compiled_version.minor, (unsigned int)compiled_version.patch);
+			if (w) { w = 0; }
+			if (h) { h = 0; }
+			return;
+#endif
+		case video_backend::num_backends:
+			debug(LOG_FATAL, "Should never happen");
+			return;
+	}
 }
 
 void setDisplayScale(unsigned int displayScale)
@@ -560,19 +574,12 @@ unsigned int wzGetCurrentDisplayScale()
 
 void wzShowMouse(bool visible)
 {
-	if (visible)
-	{
-		SDL_ShowCursor();
-	}
-	else
-	{
-		SDL_HideCursor();
-	}
+	SDL_ShowCursor(visible ? SDL_ENABLE : SDL_DISABLE);
 }
 
 uint32_t wzGetTicks()
 {
-	return static_cast<uint32_t>(SDL_GetTicks());
+	return SDL_GetTicks();
 }
 
 void wzDisplayDialog(DialogType type, const char *title, const char *message)
@@ -675,7 +682,7 @@ size_t wzDisplayDialogAdvanced(DialogType type, const char *title, const char *m
 		nullptr /* .colorScheme */
 	};
 	int buttonid = 0;
-	if (!SDL_ShowMessageBox(&messageboxdata, &buttonid)) {
+	if (SDL_ShowMessageBox(&messageboxdata, &buttonid) < 0) {
 		// error displaying message box
 		return 0;
 	}
@@ -696,7 +703,7 @@ WINDOW_MODE wzGetCurrentWindowMode()
 	}
 
 	Uint32 flags = SDL_GetWindowFlags(WZwindow);
-	if (flags & SDL_WINDOW_FULLSCREEN)
+	if (flags & (SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN))
 	{
 		return WINDOW_MODE::fullscreen;
 	}
@@ -708,8 +715,9 @@ WINDOW_MODE wzGetCurrentWindowMode()
 
 std::vector<WINDOW_MODE> wzSupportedWindowModes()
 {
-#if defined(__EMSCRIPTEN__)
-	// For now, Emscripten always uses soft-fullscreen windowed mode
+#if defined(__WINRT__)
+	// a UWP app's window is whatever the system gives it (the whole screen on a phone);
+	// "windowed" is the mode that takes its size, and the display scale, from that window
 	return {WINDOW_MODE::windowed};
 #else
 	return {WINDOW_MODE::fullscreen, WINDOW_MODE::windowed};
@@ -762,7 +770,34 @@ WINDOW_MODE wzAltEnterToggleFullscreen()
 
 void wzPostChangedSwapInterval()
 {
-	// currently, no-op
+#ifdef WZ_OS_MAC
+	if (WZbackend == video_backend::vulkan)
+	{
+		// If using Vulkan backend (and, thus, MoltenVK),
+		// Workaround MoltenVK issue (doesn't seem to fully accept the recreated swapchain until window resize event?)
+		// - Trigger a window resize event (regardless of current window mode)
+		auto currentMode = wzGetCurrentWindowMode();
+		switch (currentMode)
+		{
+			case WINDOW_MODE::fullscreen:
+				if (wzChangeWindowMode(WINDOW_MODE::windowed))
+				{
+					wzChangeWindowMode(currentMode);
+				}
+				break;
+			case WINDOW_MODE::windowed:
+				int currWidth = 0, currHeight = 0;
+				SDL_GetWindowSize(WZwindow, &currWidth, &currHeight);
+
+				// set one bigger than current size
+				SDL_SetWindowSize(WZwindow, currWidth+1, currHeight+1);
+
+				// restore the old windowed size
+				SDL_SetWindowSize(WZwindow, currWidth, currHeight);
+				break;
+		}
+	}
+#endif
 }
 
 bool wzChangeWindowMode(WINDOW_MODE mode, bool silent)
@@ -785,22 +820,29 @@ bool wzChangeWindowMode(WINDOW_MODE mode, bool silent)
 		debug(LOG_INFO, "Changing window mode: %s -> %s", to_display_string(previousMode).c_str(), to_display_string(mode).c_str());
 	}
 
+	int sdl_result = -1;
 	switch (mode)
 	{
 		case WINDOW_MODE::windowed:
 		{
-			SDL_DisplayID currDisplayId = SDL_GetDisplayForWindow(WZwindow);
-			if (currDisplayId == 0)
+			int currDisplayIndex = SDL_GetWindowDisplayIndex(WZwindow);
+			if (currDisplayIndex < 0)
 			{
-				currDisplayId = screenIndex;
+				currDisplayIndex = screenIndex;
 			}
 			// disable fullscreen mode
-			if (!SDL_SetWindowFullscreen(WZwindow, false)) { return false; }
+			sdl_result = SDL_SetWindowFullscreen(WZwindow, 0);
+			if (sdl_result != 0) { return false; }
 			wzSetWindowIsResizable(true);
 			// Determine the maximum usable windowed size for this display/screen, and cap the desired window size at that
 			int desiredWidth = war_GetWidth(), desiredHeight = war_GetHeight();
 			SDL_Rect displayUsableBounds = { 0, 0, 0, 0 };
-			if (SDL_GetDisplayUsableBounds(currDisplayId, &displayUsableBounds))
+#if defined(WZ_OS_MAC)
+			// SDL currently triggers an internal assert when calling SDL_GetDisplayUsableBounds here on macOS - so use SDL_GetDisplayBounds for now
+			if (SDL_GetDisplayBounds(currDisplayIndex, &displayUsableBounds) == 0)
+#else
+			if (SDL_GetDisplayUsableBounds(currDisplayIndex, &displayUsableBounds) == 0)
+#endif
 			{
 				if (displayUsableBounds.w > 0 && displayUsableBounds.h > 0)
 				{
@@ -811,7 +853,7 @@ bool wzChangeWindowMode(WINDOW_MODE mode, bool silent)
 			// restore the old windowed size
 			SDL_SetWindowSize(WZwindow, desiredWidth, desiredHeight);
 			// Position the window (centered) on the screen (for its new size)
-			SDL_SetWindowPosition(WZwindow, SDL_WINDOWPOS_CENTERED_DISPLAY(currDisplayId), SDL_WINDOWPOS_CENTERED_DISPLAY(currDisplayId));
+			SDL_SetWindowPosition(WZwindow, SDL_WINDOWPOS_CENTERED_DISPLAY(currDisplayIndex), SDL_WINDOWPOS_CENTERED_DISPLAY(currDisplayIndex));
 			// Workaround for issues properly restoring window dimensions when changing from fullscreen -> windowed (on some platforms)
 			deferredDimensionReset = QueuedWindowDimensions {desiredWidth, desiredHeight, true};
 			break;
@@ -821,8 +863,8 @@ bool wzChangeWindowMode(WINDOW_MODE mode, bool silent)
 #if defined(__EMSCRIPTEN__)
 			emscripten_exit_soft_fullscreen();
 #endif
-
-			if (!SDL_SetWindowFullscreen(WZwindow, true))
+			sdl_result = SDL_SetWindowFullscreen(WZwindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
+			if (sdl_result != 0)
 			{
 #if defined(__EMSCRIPTEN__)
 				if (previousMode == WINDOW_MODE::windowed)
@@ -833,16 +875,14 @@ bool wzChangeWindowMode(WINDOW_MODE mode, bool silent)
 				return false;
 			}
 			wzSetWindowIsResizable(false);
+			int currWidth = 0, currHeight = 0;
+			SDL_GetWindowSize(WZwindow, &currWidth, &currHeight);
+			wzReduceDisplayScalingIfNeeded(currWidth, currHeight);
 			break;
 		}
 	}
 
-#if defined(WZ_OS_MAC)
-	// Wait for window size changes to be processed
-	SDL_SyncWindow(WZwindow);
-#endif
-
-	return true;
+	return sdl_result == 0;
 }
 
 bool wzIsFullscreen()
@@ -854,7 +894,7 @@ bool wzIsFullscreen()
 		return false;
 	}
 	Uint32 flags = SDL_GetWindowFlags(WZwindow);
-	if (flags & SDL_WINDOW_FULLSCREEN)
+	if ((flags & SDL_WINDOW_FULLSCREEN) || (flags & SDL_WINDOW_FULLSCREEN_DESKTOP))
 	{
 		return true;
 	}
@@ -889,7 +929,7 @@ void wzQuit(int exitCode)
 	}
 	// Create a quit event to halt game loop.
 	SDL_Event quitEvent;
-	quitEvent.type = SDL_EVENT_QUIT;
+	quitEvent.type = SDL_QUIT;
 	SDL_PushEvent(&quitEvent);
 }
 
@@ -909,7 +949,7 @@ void wzGrabMouse()
 		debug(LOG_WARNING, "wzGrabMouse called when window is not available - ignoring");
 		return;
 	}
-	SDL_SetWindowMouseGrab(WZwindow, true);
+	SDL_SetWindowGrab(WZwindow, SDL_TRUE);
 }
 
 void wzReleaseMouse()
@@ -923,7 +963,7 @@ void wzReleaseMouse()
 		debug(LOG_WARNING, "wzReleaseMouse called when window is not available - ignoring");
 		return;
 	}
-	SDL_SetWindowMouseGrab(WZwindow, false);
+	SDL_SetWindowGrab(WZwindow, SDL_FALSE);
 }
 
 void wzDelay(unsigned int delay)
@@ -939,19 +979,12 @@ WZ_THREAD *wzThreadCreate(int (*threadFunc)(void *), void *data, const char* nam
 	const char* defaultName = "wzThread";
 	if (name == nullptr)
 		name = defaultName;
-#if defined( _MSC_VER )
-#pragma warning( push )
-#pragma warning( disable : 4191 ) // warning C4191: 'type cast': unsafe conversion from 'uintptr_t (__cdecl *)(void *,unsigned int,_beginthreadex_proc_type,void *,unsigned int,unsigned int *)' to 'SDL_FunctionPointer'
-#endif
 	return (WZ_THREAD *)SDL_CreateThread(threadFunc, name, data);
-#if defined( _MSC_VER )
-#pragma warning( pop )
-#endif
 }
 
 unsigned long wzThreadID(WZ_THREAD *thread)
 {
-	SDL_ThreadID threadID = SDL_GetThreadID((SDL_Thread *)thread);
+	SDL_threadID threadID = SDL_GetThreadID((SDL_Thread *)thread);
 	return threadID;
 }
 
@@ -984,17 +1017,17 @@ WZ_MUTEX *wzMutexCreate()
 
 void wzMutexDestroy(WZ_MUTEX *mutex)
 {
-	SDL_DestroyMutex((SDL_Mutex *)mutex);
+	SDL_DestroyMutex((SDL_mutex *)mutex);
 }
 
 void wzMutexLock(WZ_MUTEX *mutex)
 {
-	SDL_LockMutex((SDL_Mutex *)mutex);
+	SDL_LockMutex((SDL_mutex *)mutex);
 }
 
 void wzMutexUnlock(WZ_MUTEX *mutex)
 {
-	SDL_UnlockMutex((SDL_Mutex *)mutex);
+	SDL_UnlockMutex((SDL_mutex *)mutex);
 }
 
 WZ_SEMAPHORE *wzSemaphoreCreate(int startValue)
@@ -1004,22 +1037,22 @@ WZ_SEMAPHORE *wzSemaphoreCreate(int startValue)
 
 void wzSemaphoreDestroy(WZ_SEMAPHORE *semaphore)
 {
-	SDL_DestroySemaphore((SDL_Semaphore *)semaphore);
+	SDL_DestroySemaphore((SDL_sem *)semaphore);
 }
 
 void wzSemaphoreWait(WZ_SEMAPHORE *semaphore)
 {
-	SDL_WaitSemaphore((SDL_Semaphore *)semaphore);
+	SDL_SemWait((SDL_sem *)semaphore);
 }
 
 bool wzSemaphoreWaitTimeout(WZ_SEMAPHORE *semaphore, int32_t timeoutMS)
 {
-	return SDL_WaitSemaphoreTimeout((SDL_Semaphore *)semaphore, timeoutMS);
+	return SDL_SemWaitTimeout((SDL_sem *)semaphore, static_cast<Uint32>(timeoutMS)) == 0;
 }
 
 void wzSemaphorePost(WZ_SEMAPHORE *semaphore)
 {
-	SDL_SignalSemaphore((SDL_Semaphore *)semaphore);
+	SDL_SemPost((SDL_sem *)semaphore);
 }
 
 // Asynchronously executes exec->doExecOnMainThread() on the main thread
@@ -1255,7 +1288,7 @@ void keyScanToString(KEY_CODE code, char *ascii, UDWORD maxStringSize)
 
 	if (code < KEY_MAXSCAN)
 	{
-		snprintf(ascii, maxStringSize, "%s", SDL_GetKeyName(SDL_GetKeyFromScancode(keyCodeToSDLScancode(code), SDL_KMOD_NONE, false)));
+		snprintf(ascii, maxStringSize, "%s", SDL_GetKeyName(SDL_GetKeyFromScancode(keyCodeToSDLScancode(code))));
 		if (ascii[0] >= 'a' && ascii[0] <= 'z' && ascii[1] != 0)
 		{
 			// capitalize
@@ -1552,10 +1585,10 @@ static void inputHandleKeyEvent(SDL_KeyboardEvent *keyEvent)
 {
 	switch (keyEvent->type)
 	{
-	case SDL_EVENT_KEY_DOWN :
+	case SDL_KEYDOWN:
 	{
 		unsigned vk = 0;
-		switch (keyEvent->key)
+		switch (keyEvent->keysym.sym)
 		{
 		// our "editing" keys for text
 		case SDLK_LEFT:
@@ -1608,16 +1641,15 @@ static void inputHandleKeyEvent(SDL_KeyboardEvent *keyEvent)
 		{
 			// Take care of adding 'editing' keys that were pressed to the input buffer (for text editing control handling)
 			inputAddBuffer(vk, 0);
-			debug(LOG_INPUT, "Editing key: 0x%x, %d SDLkey=[%s] pressed", vk, vk,
-			      SDL_GetKeyName(keyEvent->key));
+			debug(LOG_INPUT, "Editing key: 0x%x, %d SDLkey=[%s] pressed", vk, vk, SDL_GetKeyName(keyEvent->keysym.sym));
 		}
 		else
 		{
 			// add everything else
-			inputAddBuffer(keyEvent->key, 0);
+			inputAddBuffer(keyEvent->keysym.sym, 0);
 		}
 
-		SDL_Scancode currentKey = keyEvent->scancode;
+		SDL_Scancode currentKey = keyEvent->keysym.scancode;
 		debug(LOG_INPUT, "Key Code (pressed): 0x%x, %d, SDLscancode=[%s]", currentKey, currentKey, SDL_GetScancodeName(currentKey));
 
 		KEY_CODE code = sdlScancodeToKeyCode(currentKey);
@@ -1638,9 +1670,9 @@ static void inputHandleKeyEvent(SDL_KeyboardEvent *keyEvent)
 		break;
 	}
 
-	case SDL_EVENT_KEY_UP :
+	case SDL_KEYUP:
 	{
-		SDL_Scancode currentKey = keyEvent->scancode;
+		SDL_Scancode currentKey = keyEvent->keysym.scancode;
 		debug(LOG_INPUT, "Key Code (*Depressed*): 0x%x, %d, SDLscancode=[%s]", currentKey, currentKey, SDL_GetScancodeName(currentKey));
 		KEY_CODE code = sdlScancodeToKeyCode(currentKey);
 		if (code >= KEY_MAXSCAN)
@@ -1692,7 +1724,7 @@ void inputhandleText(SDL_TextInputEvent *Tevent)
  */
 static void inputHandleMouseWheelEvent(SDL_MouseWheelEvent *wheel)
 {
-	mouseWheelSpeed += Vector2i(wheel->integer_x, wheel->integer_y);
+	mouseWheelSpeed += Vector2i(wheel->x, wheel->y);
 
 	if (wheel->x > 0 || wheel->y > 0)
 	{
@@ -1731,7 +1763,7 @@ static void inputHandleMouseButtonEvent(SDL_MouseButtonEvent *buttonEvent)
 
 	switch (buttonEvent->type)
 	{
-	case SDL_EVENT_MOUSE_BUTTON_DOWN :
+	case SDL_MOUSEBUTTONDOWN:
 		mousePress.action = MousePress::Press;
 		mousePresses.push_back(mousePress);
 
@@ -1761,7 +1793,7 @@ static void inputHandleMouseButtonEvent(SDL_MouseButtonEvent *buttonEvent)
 			}
 		}
 		break;
-	case SDL_EVENT_MOUSE_BUTTON_UP :
+	case SDL_MOUSEBUTTONUP:
 		mousePress.action = MousePress::Release;
 		mousePresses.push_back(mousePress);
 
@@ -1790,7 +1822,7 @@ static void inputHandleMouseMotionEvent(SDL_MouseMotionEvent *motionEvent)
 {
 	switch (motionEvent->type)
 	{
-	case SDL_EVENT_MOUSE_MOTION :
+	case SDL_MOUSEMOTION:
 		/* store the current mouse position */
 		mouseXPos = (int)((float)motionEvent->x / current_displayScaleFactor);
 		mouseYPos = (int)((float)motionEvent->y / current_displayScaleFactor);
@@ -1975,48 +2007,185 @@ void processScreenSizeChangeNotificationIfNeeded()
 	}
 }
 
-float wzGetDisplayContentScale()
+#if defined(WZ_OS_WIN)
+
+# if defined(__has_include)
+#  if __has_include(<shellscalingapi.h>)
+#   include <shellscalingapi.h>
+#  endif
+# endif
+
+# if !defined(DPI_ENUMS_DECLARED)
+typedef enum PROCESS_DPI_AWARENESS
 {
-	float defaultContentScale = SDL_GetDisplayContentScale(screenIndex > 0 ? screenIndex : SDL_GetPrimaryDisplay());
-	if (defaultContentScale < 1.f)
+	PROCESS_DPI_UNAWARE = 0,
+	PROCESS_SYSTEM_DPI_AWARE = 1,
+	PROCESS_PER_MONITOR_DPI_AWARE = 2
+} PROCESS_DPI_AWARENESS;
+# endif
+typedef HRESULT (WINAPI *GetProcessDpiAwarenessFunction)(
+	HANDLE                hprocess,
+	PROCESS_DPI_AWARENESS *value
+);
+typedef BOOL (WINAPI *IsProcessDPIAwareFunction)();
+
+static bool win_IsProcessDPIAware()
+{
+	HMODULE hShcore = LoadLibraryW(L"Shcore.dll");
+	if (hShcore != NULL)
 	{
-		return 1.f;
+		GetProcessDpiAwarenessFunction func_getProcessDpiAwareness = reinterpret_cast<GetProcessDpiAwarenessFunction>(reinterpret_cast<void*>(GetProcAddress(hShcore, "GetProcessDpiAwareness")));
+		if (func_getProcessDpiAwareness)
+		{
+			PROCESS_DPI_AWARENESS result = PROCESS_DPI_UNAWARE;
+			if (func_getProcessDpiAwareness(nullptr, &result) == S_OK)
+			{
+				FreeLibrary(hShcore);
+				return result != PROCESS_DPI_UNAWARE;
+			}
+		}
+		FreeLibrary(hShcore);
 	}
-	return defaultContentScale;
+	HMODULE hUser32 = LoadLibraryW(L"User32.dll");
+	ASSERT_OR_RETURN(false, hUser32 != NULL, "Unable to get handle to User32?");
+	IsProcessDPIAwareFunction func_isProcessDPIAware = reinterpret_cast<IsProcessDPIAwareFunction>(reinterpret_cast<void*>(GetProcAddress(hUser32, "IsProcessDPIAware")));
+	bool bIsProcessDPIAware = false;
+	if (func_isProcessDPIAware)
+	{
+		bIsProcessDPIAware = (func_isProcessDPIAware() == TRUE);
+	}
+	FreeLibrary(hUser32);
+	return bIsProcessDPIAware;
 }
+#endif
+
+#if defined(WZ_OS_WIN) // currently only used on Windows
+static bool wzGetDisplayDPI(int displayIndex, float* dpi, float* baseDpi)
+{
+	const float systemBaseDpi =
+#if defined(WZ_OS_WIN) || defined(_WIN32)
+	96.f;
+#elif defined(WZ_OS_MAC) || defined(__APPLE__)
+	72.f;
+#elif defined(__ANDROID__)
+	160.f;
+#else
+	// default to 96, but possibly extend if needed
+	96.f;
+#endif
+	if (baseDpi)
+	{
+		*baseDpi = systemBaseDpi;
+	}
+
+#if defined(__WINRT__)
+	// SDL's WinRT video driver does not implement SDL_GetDisplayDPI
+	if (dpi)
+	{
+		*dpi = wzUWPGetLogicalDpi();
+	}
+	return true;
+#else
+	float hdpi, vdpi;
+	if (SDL_GetDisplayDPI(displayIndex, nullptr, &hdpi, &vdpi) != 0)
+	{
+		debug(LOG_WARNING, "Failed to get the display (%d) DPI because : %s", displayIndex, SDL_GetError());
+		return false;
+	}
+	if (dpi)
+	{
+		*dpi = std::min(hdpi, vdpi);
+	}
+	return true;
+#endif
+}
+#endif
 
 unsigned int wzGetDefaultBaseDisplayScale(int displayIndex)
 {
-	float defaultContentScale = SDL_GetDisplayContentScale(displayIndex);
-	debug(LOG_WZ, "GetDisplayContentScale(%d)=%f", displayIndex, defaultContentScale);
-	if (defaultContentScale <= 0.f)
+#if defined(__WINRT__)
+	// Windows app (UWP): SDL sizes the window in physical pixels and does no DPI
+	// scaling of its own. A phone's panel has far more pixels than its GPU can fill
+	// at a playable rate (2560x1440 on a Lumia 950), and on a screen that small the
+	// interface has to be big enough for fingers: the game is laid out for about
+	// WZ_WINRT_LAYOUT_ROWS rows - the largest Display Scale that still leaves that many.
+	// (wzMainScreenSetup_CreateVideoWindow shrinks the rendering, to WZ_WINRT_RENDER_ROWS.)
+	SDL_DisplayMode uwpMode = { 0, 0, 0, 0, 0 };
+	if (SDL_GetCurrentDisplayMode(displayIndex, &uwpMode) != 0)
 	{
 		return 100;
 	}
-	else
+	const int uwpShortSide = std::min(uwpMode.w, uwpMode.h);
+	unsigned int uwpDisplayScale = 100;
+	for (unsigned int availableDisplayScale : wzAvailableDisplayScales())
 	{
-		// This is an system-configured value that _could_ be applied *IN ADDITION TO* the user-configured display scaling value for WZ
-		// But for now, simply apply it as the default display scale
-		unsigned int approxActualDisplayScale = std::max<unsigned int>(static_cast<unsigned int>(ceilf(defaultContentScale * 100.f)), 100);
-		auto availableDisplayScales = wzAvailableDisplayScales();
-		std::sort(availableDisplayScales.begin(), availableDisplayScales.end());
-		auto displayScale = std::lower_bound(availableDisplayScales.begin(), availableDisplayScales.end(), approxActualDisplayScale);
-		if (displayScale == availableDisplayScales.end())
+		if ((uwpShortSide * 100) / static_cast<int>(availableDisplayScale) >= WZ_WINRT_LAYOUT_ROWS && availableDisplayScale > uwpDisplayScale)
 		{
-			// return the largest available display scale
-			return availableDisplayScales.back();
+			uwpDisplayScale = availableDisplayScale;
 		}
-		if (*displayScale != approxActualDisplayScale)
-		{
-			if (displayScale == availableDisplayScales.begin())
-			{
-				// no lower display scale to return
-				return 100;
-			}
-			--displayScale;
-		}
-		return *displayScale;
 	}
+	return uwpDisplayScale;
+#elif defined(WZ_OS_WIN)
+	// SDL 2.24.0+ has DPI scaling support on Windows
+	SDL_version linked_sdl_version;
+	SDL_GetVersion(&linked_sdl_version);
+	if (linked_sdl_version.major > 2 || (linked_sdl_version.major == 2 && linked_sdl_version.minor >= 24))
+	{
+		// Check if the hints have been set to enable it
+		if (SDL_GetHintBoolean(SDL_HINT_WINDOWS_DPI_SCALING, SDL_FALSE) == SDL_TRUE)
+		{
+			// SDL DPI awareness + scaling is enabled
+			// Just return 100%
+			return 100;
+		}
+		else
+		{
+			debug(LOG_INFO, "Can't rely on SDL high-DPI support (not available, or explicitly disabled)");
+			// fall-through
+		}
+	}
+
+	// SDL Windows DPI awareness support is unavailable
+	// Thus, all adjustments must be made using the Display Scale feature in WZ itself
+	// Calculate a good base game Display Scale based on the actual screen display scale
+	if (!win_IsProcessDPIAware())
+	{
+		return 100;
+	}
+	float dpi, baseDpi;
+	if (!wzGetDisplayDPI(displayIndex, &dpi, &baseDpi))
+	{
+		// Failed to get the display DPI
+		return 100;
+	}
+	unsigned int approxActualDisplayScale = static_cast<unsigned int>(ceil((dpi / baseDpi) * 100.f));
+	auto availableDisplayScales = wzAvailableDisplayScales();
+	std::sort(availableDisplayScales.begin(), availableDisplayScales.end());
+	auto displayScale = std::lower_bound(availableDisplayScales.begin(), availableDisplayScales.end(), approxActualDisplayScale);
+	if (displayScale == availableDisplayScales.end())
+	{
+		// return the largest available display scale
+		return availableDisplayScales.back();
+	}
+	if (*displayScale != approxActualDisplayScale)
+	{
+		if (displayScale == availableDisplayScales.begin())
+		{
+			// no lower display scale to return
+			return 100;
+		}
+		--displayScale;
+	}
+	return *displayScale;
+#elif defined(WZ_OS_MAC)
+	// SDL has built-in "high-DPI display" support on Apple platforms
+	// Just return 100%
+	return 100;
+#else
+	// SDL has built-in "high-DPI display" support on many other platforms (Wayland [SDL 2.0.10+])
+	// For now, rely on that, and just return 100%
+	return 100;
+#endif
 }
 
 bool wzChangeDisplayScale(unsigned int displayScale)
@@ -2064,7 +2233,7 @@ bool wzChangeDisplayScale(unsigned int displayScale)
 	// the current position with respect to the window (which hasn't changed size) can be queried and used to
 	// calculate the new game coordinate system mouse position.)
 	//
-	float windowMouseXPos = 0.0, windowMouseYPos = 0.0;
+	int windowMouseXPos = 0, windowMouseYPos = 0;
 	SDL_GetMouseState(&windowMouseXPos, &windowMouseYPos);
 	debug(LOG_WZ, "Old mouse position: %d, %d", mouseXPos, mouseYPos);
 	mouseXPos = (int)((float)windowMouseXPos / current_displayScaleFactor);
@@ -2129,207 +2298,18 @@ bool wzChangeFullscreenDisplayMode(optional<screeninfo> config)
 		return false;
 	}
 
-	if (!config.has_value())
+	if (config.has_value())
 	{
-		debug(LOG_INFO, "Changing fullscreen mode to Desktop Full");
-		if (!SDL_SetWindowFullscreenMode(WZwindow, nullptr))
-		{
-			debug(LOG_INFO, "Unable to set desktop fullscreen mode?: %s", SDL_GetError());
-		}
-
-		war_SetFullscreenModeScreen(0);
-		war_SetFullscreenModeWidth(0);
-		war_SetFullscreenModeHeight(0);
-		war_SetFullscreenModePixelDensity(1.0);
-		war_SetFullscreenModeRefreshRate(0.f);
-		return true;
-	}
-
-	screeninfo& request = config.value();
-	debug(LOG_INFO, "Changing fullscreen mode to [%u] %dx%d", request.screen, request.width, request.height);
-
-	SDL_DisplayMode closest;
-	if (request.width == 0 || request.height == 0)
-	{
-		debug(LOG_INFO, "Getting desktop display mode");
-		const SDL_DisplayMode *desktopDisplayMode = SDL_GetDesktopDisplayMode((request.screen > 0) ? request.screen : SDL_GetDisplayForWindow(WZwindow));
-		if (desktopDisplayMode == nullptr)
-		{
-			debug(LOG_INFO, "Unable to get desktop DisplayMode?: %s", SDL_GetError());
-			return false;
-		}
-		request.screen = desktopDisplayMode->displayID;
-		request.width = desktopDisplayMode->w;
-		request.height = desktopDisplayMode->h;
-		request.pixel_density = desktopDisplayMode->pixel_density;
-		request.refresh_rate = desktopDisplayMode->refresh_rate;
-	}
-
-	if (!SDL_GetClosestFullscreenDisplayMode(request.screen, request.width, request.height, request.refresh_rate, (request.pixel_density > 1.0f), &closest))
-	{
-		// no match was found
-		debug(LOG_INFO, "No closest DisplayMode found ([%u] [%u x %u]); error: %s", request.screen, request.width, request.height, SDL_GetError());
+		// only desktop (borderless) fullscreen here - see the note at the top of this file
+		debug(LOG_INFO, "Fullscreen display mode [%u] %dx%d is not available: this build only has desktop fullscreen", config.value().screen, config.value().width, config.value().height);
 		return false;
 	}
 
-	if ((closest.w < MIN_WZ_GAMESCREEN_WIDTH) || (closest.h < MIN_WZ_GAMESCREEN_HEIGHT))
-	{
-		debug(LOG_INFO, "Closest fullscreen mode minimum logical resolution < %d x %d", MIN_WZ_GAMESCREEN_WIDTH, MIN_WZ_GAMESCREEN_HEIGHT);
-		return false;
-	}
-
-	if (!SDL_SetWindowFullscreenMode(WZwindow, &closest))
-	{
-		// SDL_SetWindowFullscreenMode failed
-		debug(LOG_INFO, "SDL_SetWindowFullscreenMode ([%u] [%u x %u]) failed: %s", request.screen, request.width, request.height, SDL_GetError());
-		return false;
-	}
-
-	// Note: Reducing display scaling if needed is handled in the window resize event
-
-	war_SetFullscreenModeScreen(closest.displayID);
-	war_SetFullscreenModeWidth(closest.w);
-	war_SetFullscreenModeHeight(closest.h);
-	war_SetFullscreenModePixelDensity(closest.pixel_density);
-	war_SetFullscreenModeRefreshRate(closest.refresh_rate);
-
-	return true;
-}
-
-static bool wzSetDefaultFullscreenDisplayMode()
-{
-#if defined(__EMSCRIPTEN__)
-	// Always Desktop Full mode for Emscripten
-	return wzChangeFullscreenDisplayMode(nullopt);
-#endif
-
-	screeninfo info;
-	info.screen = war_GetFullscreenModeScreen();
-	info.width = war_GetFullscreenModeWidth();
-	info.height = war_GetFullscreenModeHeight();
-	info.pixel_density = war_GetFullscreenModePixelDensity();
-	info.refresh_rate = war_GetFullscreenModeRefreshRate();
-
-	if (info.width <= 0 || info.height <= 0)
-	{
-		// Desktop Full mode
-		return wzChangeFullscreenDisplayMode(nullopt);
-	}
-
-	return wzChangeFullscreenDisplayMode(info);
-}
-
-bool wzChangeWindowResolution(int screen, unsigned int width, unsigned int height)
-{
-	if (WZwindow == nullptr)
-	{
-		debug(LOG_WARNING, "wzChangeWindowResolution called when window is not available");
-		return false;
-	}
-	debug(LOG_WZ, "Attempt to change resolution to [%d] %dx%d", screen, width, height);
-
-#if defined(WZ_OS_MAC)
-	// Workaround for SDL (2.0.5) quirk on macOS:
-	//	When the green titlebar button is used to fullscreen the app in a new space:
-	//		- SDL does not return SDL_WINDOW_MAXIMIZED nor SDL_WINDOW_FULLSCREEN.
-	//		- Attempting to change the window resolution "succeeds" (in that the new window size is "set" and returned
-	//		  by the SDL GetWindowSize functions).
-	//		- But other things break (ex. mouse coordinate translation) if the resolution is changed while the window
-	//        is maximized in this way.
-	//		- And the GL drawable size remains unchanged.
-	//		- So if it's been fullscreened by the user like this, but doesn't show as SDL_WINDOW_FULLSCREEN,
-	//		  prevent window resolution changes.
-	if (cocoaIsSDLWindowFullscreened(WZwindow) && !wzIsFullscreen())
-	{
-		debug(LOG_WZ, "The main window is fullscreened, but SDL doesn't think it is. Changing window resolution is not possible in this state. (SDL Bug).");
-		return false;
-	}
-#endif
-
-	// Get current window size + position + bounds
-	int prev_x = 0, prev_y = 0, prev_width = 0, prev_height = 0;
-	SDL_GetWindowPosition(WZwindow, &prev_x, &prev_y);
-	SDL_GetWindowSize(WZwindow, &prev_width, &prev_height);
-
-	// Get the usable bounds for the current screen
-	SDL_Rect bounds;
-	if (wzIsFullscreen())
-	{
-		// When in fullscreen mode, obtain the screen's overall bounds
-		if (!SDL_GetDisplayBounds(screen, &bounds)) {
-			debug(LOG_ERROR, "Failed to get display bounds for screen: %d", screen);
-			return false;
-		}
-		debug(LOG_WZ, "SDL_GetDisplayBounds for screen [%d]: pos %d x %d : res %d x %d", screen, (int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h);
-	}
-	else
-	{
-		// When in windowed mode, obtain the screen's *usable* display bounds
-		if (!SDL_GetDisplayUsableBounds(screen, &bounds)) {
-			debug(LOG_ERROR, "Failed to get usable display bounds for screen: %d", screen);
-			return false;
-		}
-		debug(LOG_WZ, "SDL_GetDisplayUsableBounds for screen [%d]: pos %d x %d : WxH %d x %d", screen, (int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h);
-
-		// Verify that the desired window size does not exceed the usable bounds of the specified display.
-		if ((width > bounds.w) || (height > bounds.h))
-		{
-			debug(LOG_WZ, "Unable to change window size to (%d x %d) because it is larger than the screen's usable bounds", width, height);
-			return false;
-		}
-	}
-
-	// Check whether the desired window size is smaller than the minimum required for the current Display Scale
-	unsigned int priorDisplayScale = current_displayScale;
-	if (wzWindowSizeIsSmallerThanMinimumRequired(width, height))
-	{
-		// The new window size is smaller than the minimum required size for the current display scale level.
-
-		unsigned int maxDisplayScale = wzGetMaximumDisplayScaleForWindowSize(width, height);
-		if (maxDisplayScale < 100)
-		{
-			// Cannot adjust display scale factor below 1. Desired window size is below the minimum supported.
-			debug(LOG_WZ, "Unable to change window size to (%d x %d) because it is smaller than the minimum supported at a 100%% display scale", width, height);
-			return false;
-		}
-
-		// Adjust the current display scale level to the nearest supported level.
-		debug(LOG_WZ, "The current Display Scale (%d%%) is too high for the desired window size. Reducing the current Display Scale to the maximum possible for the desired window size: %d%%.", current_displayScale, maxDisplayScale);
-		wzChangeDisplayScale(maxDisplayScale);
-
-		// Store the new display scale
-		war_SetDisplayScale(maxDisplayScale);
-	}
-
-	// Position the window (centered) on the screen (for its upcoming new size)
-	SDL_SetWindowPosition(WZwindow, SDL_WINDOWPOS_CENTERED_DISPLAY(screen), SDL_WINDOWPOS_CENTERED_DISPLAY(screen));
-
-	// Change the window size
-	// NOTE: Changing the window size will trigger an SDL window size changed event which will handle recalculating layout.
-	SDL_SetWindowSize(WZwindow, width, height);
-
-	// Check that the new size is the desired size
-	int resultingWidth, resultingHeight = 0;
-	SDL_GetWindowSize(WZwindow, &resultingWidth, &resultingHeight);
-	if (resultingWidth != width || resultingHeight != height) {
-		// Attempting to set the resolution failed
-		debug(LOG_WZ, "Attempting to change the resolution to %dx%d seems to have failed (result: %dx%d).", width, height, resultingWidth, resultingHeight);
-
-		// Revert to the prior position + resolution + display scale, and return false
-		SDL_SetWindowSize(WZwindow, prev_width, prev_height);
-		SDL_SetWindowPosition(WZwindow, prev_x, prev_y);
-		if (current_displayScale != priorDisplayScale)
-		{
-			// Reverse the correction applied to the Display Scale to support the desired resolution.
-			wzChangeDisplayScale(priorDisplayScale);
-			war_SetDisplayScale(priorDisplayScale);
-		}
-		return false;
-	}
-
-	// Store the updated screenIndex
-	screenIndex = screen;
-
+	war_SetFullscreenModeScreen(0);
+	war_SetFullscreenModeWidth(0);
+	war_SetFullscreenModeHeight(0);
+	war_SetFullscreenModePixelDensity(1.0);
+	war_SetFullscreenModeRefreshRate(0.f);
 	return true;
 }
 
@@ -2340,8 +2320,7 @@ MinimizeOnFocusLossBehavior wzGetCurrentMinimizeOnFocusLossBehavior()
 	{
 		return MinimizeOnFocusLossBehavior::Auto;
 	}
-	bool bValue = SDL_GetHintBoolean(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS,
-					 false);
+	bool bValue = SDL_GetHintBoolean(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, SDL_FALSE);
 	return (bValue) ? MinimizeOnFocusLossBehavior::On_Fullscreen : MinimizeOnFocusLossBehavior::Off;
 }
 
@@ -2393,7 +2372,7 @@ void wzGetWindowResolution(int *screen, unsigned int *width, unsigned int *heigh
 	}
 }
 
-static void WZ_SDL_setBackendProperty(SDL_PropertiesID props, const video_backend& backend)
+static SDL_WindowFlags SDL_backend(const video_backend& backend)
 {
 	switch (backend)
 	{
@@ -2402,15 +2381,19 @@ static void WZ_SDL_setBackendProperty(SDL_PropertiesID props, const video_backen
 #endif
 		case video_backend::opengl:
 		case video_backend::opengles:
-			SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_OPENGL_BOOLEAN, true);
-			return;
+			return SDL_WINDOW_OPENGL;
 		case video_backend::vulkan:
-			SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_VULKAN_BOOLEAN, true);
-			return;
+#if SDL_VERSION_ATLEAST(2, 0, 6)
+			return SDL_WINDOW_VULKAN;
+#else
+			debug(LOG_FATAL, "The version of SDL used for compilation does not support SDL_WINDOW_VULKAN");
+			break;
+#endif
 		case video_backend::num_backends:
 			debug(LOG_FATAL, "Should never happen");
 			break;
 	}
+	return SDL_WindowFlags{};
 }
 
 bool shouldResetGfxBackendPrompt_internal(video_backend currentBackend, video_backend newBackend, std::string failureVerb = "initialize", std::string failedToInitializeObject = "graphics", std::string additionalErrorDetails = "")
@@ -2438,7 +2421,7 @@ bool shouldResetGfxBackendPrompt_internal(video_backend currentBackend, video_ba
 		nullptr /* .colorScheme */
 	};
 	int buttonid;
-	if (!SDL_ShowMessageBox(&messageboxdata, &buttonid)) {
+	if (SDL_ShowMessageBox(&messageboxdata, &buttonid) < 0) {
 		// error displaying message box
 		debug(LOG_FATAL, "Failed to display message box");
 		return false;
@@ -2514,13 +2497,19 @@ bool wzPromptToChangeGfxBackendOnFailure(const std::string& additionalErrorDetai
 
 bool wzSDLOneTimeInit()
 {
-	const Uint32 sdl_init_flags = SDL_INIT_EVENTS;
+	const Uint32 sdl_init_flags = SDL_INIT_EVENTS | SDL_INIT_TIMER;
 	if (!(SDL_WasInit(sdl_init_flags) == sdl_init_flags))
 	{
-		if (!SDL_Init(sdl_init_flags))
+		if (SDL_Init(sdl_init_flags) != 0)
 		{
 			debug(LOG_ERROR, "Error: Could not initialise SDL (%s).", SDL_GetError());
 			return false;
+		}
+
+		if ((SDL_IsTextInputActive() != SDL_FALSE) && (GetTextEventsOwner == nullptr))
+		{
+			// start text input disabled
+			SDL_StopTextInput();
 		}
 	}
 
@@ -2545,10 +2534,15 @@ static bool wzSDLOneTimeInitSubsystem(uint32_t subsystem_flag)
 		// already initialized
 		return true;
 	}
-	if (!SDL_InitSubSystem(subsystem_flag))
+	if (SDL_InitSubSystem(subsystem_flag) != 0)
 	{
 		debug(LOG_WZ, "SDL_InitSubSystem(%" PRIu32 ") failed", subsystem_flag);
 		return false;
+	}
+	if ((SDL_IsTextInputActive() != SDL_FALSE) && (GetTextEventsOwner == nullptr))
+	{
+		// start text input disabled
+		SDL_StopTextInput();
 	}
 	return true;
 }
@@ -2572,7 +2566,7 @@ bool wzSDLPreWindowCreate_InitOpenGLAttributes(int antialiasing, bool useOpenGLE
 #endif
 
 	// Do *not* request sRGB framebuffer
-	if (!SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0))
+	if (SDL_GL_SetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, 0) != 0)
 	{
 		debug(LOG_ERROR, "Failed to set SDL_GL_FRAMEBUFFER_SRGB_CAPABLE: %s", SDL_GetError());
 	}
@@ -2605,7 +2599,7 @@ void wzSDLPreWindowCreate_InitVulkanLibrary()
 	// Attempt to explicitly load libvulkan.dylib with a full path
 	// to support situations where run-time search paths using @executable_path are prohibited
 	std::string fullPathToVulkanLibrary = cocoaGetFrameworksPath("libvulkan.dylib");
-	if (!SDL_Vulkan_LoadLibrary(fullPathToVulkanLibrary.c_str()))
+	if (SDL_Vulkan_LoadLibrary(fullPathToVulkanLibrary.c_str()) != 0)
 	{
 		debug(LOG_ERROR, "Failed to explicitly load Vulkan library");
 	}
@@ -2682,74 +2676,24 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 		wzSDLPreWindowCreate_InitVulkanLibrary();
 	}
 
-	displaylist.clear();
+	// the one fullscreen "resolution" on offer: the desktop's
+	displaylist.assign(1, nullopt);
 
-	int currentNumDisplays = 0;
-	SDL_DisplayID *displays = SDL_GetDisplays(&currentNumDisplays);
-
-	// Add the "Desktop Full" (borderless fullscreen) mode to the displaylist
-	displaylist.push_back(nullopt);
-
-	// Populate our resolution list (does all displays now)
-	struct screeninfo screenlist;
-	for (int i = 0; i < currentNumDisplays; ++i)
+	SDL_DisplayMode current = { 0, 0, 0, 0, 0 };
+	for (int i = 0; i < SDL_GetNumVideoDisplays(); ++i)
 	{
-		int countDisplayModes = 0;
-		SDL_DisplayMode **displayModes = SDL_GetFullscreenDisplayModes(displays[i], &countDisplayModes);
-		if (!displayModes)
+		int display = SDL_GetCurrentDisplayMode(i, &current);
+		if (display != 0)
 		{
-			debug(LOG_ERROR, "Can't get the current display mode, because: %s", SDL_GetError());
-			continue;
+			debug(LOG_FATAL, "Can't get the current display mode, because: %s", SDL_GetError());
+			SDL_Quit();
+			exit(EXIT_FAILURE);
 		}
-
-		for (int modeIdx = 0; modeIdx < countDisplayModes; ++modeIdx)
-		{
-			SDL_DisplayMode* displaymode = displayModes[modeIdx];
-			if (displaymode == nullptr)
-			{
-				continue;
-			}
-
-			debug(LOG_WZ, "Monitor [%d] %dx%d %f @%f %s", displays[i], displaymode->w, displaymode->h, displaymode->refresh_rate, displaymode->pixel_density, SDL_GetPixelFormatName(displaymode->format));
-
-			const SDL_PixelFormatDetails *pixelFormatDetails = SDL_GetPixelFormatDetails(displaymode->format);
-
-			if ((displaymode->w < MIN_WZ_GAMESCREEN_WIDTH) || (displaymode->h < MIN_WZ_GAMESCREEN_HEIGHT))
-			{
-				debug(LOG_WZ, "Monitor mode logical resolution < %d x %d -- discarding entry", MIN_WZ_GAMESCREEN_WIDTH, MIN_WZ_GAMESCREEN_HEIGHT);
-			}
-			else if (displaymode->refresh_rate < 59.f)
-			{
-				debug(LOG_WZ, "Monitor mode refresh rate < 59 -- discarding entry");
-				// only store 60Hz & higher modes, some display report 59 on Linux
-			}
-#if defined(WZ_OS_MAC)
-			else if (displaymode->refresh_rate < 59.94f)
-			{
-				// skip entries with 59.93 refresh rate, as SDL 3.2.x doesn't support switching to them due to a bug
-			}
-#endif
-			else if (pixelFormatDetails->Rbits < 8 || pixelFormatDetails->Gbits < 8 || pixelFormatDetails->Bbits < 8)
-			{
-				debug(LOG_INFO, "Monitor mode pixel format has R, G, or B bits < 8 -- discarding entry");
-			}
-			else
-			{
-				screenlist.width = displaymode->w;
-				screenlist.height = displaymode->h;
-				screenlist.pixel_density = displaymode->pixel_density;
-				screenlist.refresh_rate = displaymode->refresh_rate;
-				screenlist.screen = displays[i];		// which display this belongs to
-				displaylist.push_back(screenlist);
-
-				debug(LOG_WZ, "Monitor [%d] %dx%d %f @%f %s", displays[i], displaymode->w, displaymode->h, displaymode->refresh_rate, displaymode->pixel_density, SDL_GetPixelFormatName(displaymode->format));
-			}
-		}
-
-		SDL_free(displayModes);
+		debug(LOG_WZ, "Monitor [%d] %dx%d %d", i, current.w, current.h, current.refresh_rate);
 	}
 
-	// populate with the saved configuration values (if we had any) for windowed mode
+	// populate with the saved configuration values (if we had any)
+	// (desktop fullscreen takes its size from the display, whatever is asked for here)
 	int desiredWindowWidth = war_GetWidth();
 	int desiredWindowHeight = war_GetHeight();
 
@@ -2759,8 +2703,8 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 
 	if (desiredWindowWidth == 0 || desiredWindowHeight == 0)
 	{
-		windowWidth = 1024;
-		windowHeight = 768;
+		windowWidth = current.w;
+		windowHeight = current.h;
 	}
 	else
 	{
@@ -2770,19 +2714,35 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 
 	setDisplayScale(war_GetDisplayScale());
 
-	SDL_Rect bounds;
-	for (int i = 0; i < currentNumDisplays; i++)
+#if defined(__WINRT__)
 	{
-		SDL_GetDisplayBounds(displays[i], &bounds);
-		debug(LOG_WZ, "Monitor %d: pos %d x %d : res %d x %d", displays[i], (int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h);
+		// The window is the size the system gives it, in physical pixels. Draw fewer of
+		// them (ANGLE stretches its swap chain to the window) and lay the interface out
+		// to match - see wzGetDefaultBaseDisplayScale.
+		const unsigned int uwpDisplayScale = wzGetDefaultBaseDisplayScale(0);
+		setDisplayScale(uwpDisplayScale);
+		war_SetDisplayScale(uwpDisplayScale);
+		wzWinRTRenderScale = std::min(1.f, static_cast<float>(WZ_WINRT_RENDER_ROWS) / static_cast<float>(std::max(1, std::min(current.w, current.h))));
+		SDL_SetHint("SDL_WINRT_EGL_RENDER_SCALE", std::to_string(wzWinRTRenderScale).c_str());
+		windowWidth = current.w;
+		windowHeight = current.h;
+		debug(LOG_INFO, "Display %dx%d: display scale %u%%, rendering at %.0f%%", current.w, current.h, uwpDisplayScale, wzWinRTRenderScale * 100.f);
 	}
+#endif
+
+	SDL_Rect bounds;
+	for (int i = 0; i < SDL_GetNumVideoDisplays(); i++)
+	{
+		SDL_GetDisplayBounds(i, &bounds);
+		debug(LOG_WZ, "Monitor %d: pos %d x %d : res %d x %d", i, (int)bounds.x, (int)bounds.y, (int)bounds.w, (int)bounds.h);
+	}
+	const int currentNumDisplays = SDL_GetNumVideoDisplays();
 	if (currentNumDisplays < 1)
 	{
-		debug(LOG_FATAL, "SDL_GetDisplays returned: %d, with error: %s", currentNumDisplays, SDL_GetError());
+		debug(LOG_FATAL, "SDL_GetNumVideoDisplays returned: %d, with error: %s", currentNumDisplays, SDL_GetError());
 		SDL_Quit();
 		exit(EXIT_FAILURE);
 	}
-	SDL_free(displays);
 
 	// Check desired screen index values versus current system
 	if (war_GetScreen() > currentNumDisplays)
@@ -2796,7 +2756,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 		war_SetFullscreenModeScreen(0);
 	}
 
-	screenIndex = war_GetScreen();
+	screenIndex = (fullscreen == WINDOW_MODE::fullscreen) ? war_GetFullscreenModeScreen() : war_GetScreen();
 
 	// Calculate the minimum window size (in *logical* points) given the current display scale
 	unsigned int minWindowWidth = 0, minWindowHeight = 0;
@@ -2809,8 +2769,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 			// Since SDL (at least <= 2.0.14) does not provide built-in support for high-DPI displays on *some* platforms
 			// (example: Windows), do our best to bump up the game's Display Scale setting to be a better match if the screen
 			// on which the game starts has a higher effective Display Scale than the game's starting Display Scale setting.
-			unsigned int screenBaseDisplayScale = wzGetDefaultBaseDisplayScale(screenIndex > 0 ? screenIndex : SDL_GetPrimaryDisplay());
-
+			unsigned int screenBaseDisplayScale = wzGetDefaultBaseDisplayScale(screenIndex);
 			if (screenBaseDisplayScale > wzGetCurrentDisplayScale())
 			{
 				// When bumping up the display scale, also increase the target window size proportionally
@@ -2820,6 +2779,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 				float displayScaleDiff = (float)screenBaseDisplayScale / (float)priorDisplayScale;
 				windowWidth = static_cast<unsigned int>(ceil((float)windowWidth * displayScaleDiff));
 				windowHeight = static_cast<unsigned int>(ceil((float)windowHeight * displayScaleDiff));
+				war_SetDisplayScale(screenBaseDisplayScale); // save the new display scale configuration
 			}
 		}
 
@@ -2830,6 +2790,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 			unsigned int maxDisplayScale = wzGetMaximumDisplayScaleForWindowSize(windowWidth, windowHeight);
 			maxDisplayScale = std::max(100u, maxDisplayScale); // if wzGetMaximumDisplayScaleForWindowSize fails, it returns < 100
 			setDisplayScale(maxDisplayScale);
+			war_SetDisplayScale(maxDisplayScale); // save the new display scale configuration
 			wzGetMinimumWindowSizeForDisplayScaleFactor(&minWindowWidth, &minWindowHeight);
 		}
 
@@ -2851,28 +2812,30 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 		}
 	}
 
-	SDL_PropertiesID props = SDL_CreateProperties();
-	SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, PACKAGE_NAME);
-	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(screenIndex));
-	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(screenIndex));
-	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, windowWidth);
-	SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, windowHeight);
+	//// The flags to pass to SDL_CreateWindow
+	int video_flags  = SDL_backend(backend) | SDL_WINDOW_SHOWN;
 
-	WZ_SDL_setBackendProperty(props, backend);
-
-	if (fullscreen == WINDOW_MODE::windowed)
+	switch (fullscreen)
 	{
-		// Allow the window to be manually resized, if not fullscreen
-		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, true);
+		case WINDOW_MODE::fullscreen:
+			video_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+			break;
+		case WINDOW_MODE::windowed:
+			// Allow the window to be manually resized, if not fullscreen
+			video_flags |= SDL_WINDOW_RESIZABLE;
+			break;
 	}
 
 	if (highDPI)
 	{
-		// Allow SDL to enable its built-in High-DPI display support
-		SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
+		// Allow SDL to enable its built-in High-DPI display support.
+		// This flag is ignored on some platforms (ex. Windows is not supported as of SDL 2.0.10),
+		// but does support: macOS, Wayland [SDL 2.0.10+].
+		video_flags |= SDL_WINDOW_ALLOW_HIGHDPI;
 	}
 
-	WZwindow = SDL_CreateWindowWithProperties(props);
+	WZwindow = SDL_CreateWindow(PACKAGE_NAME, SDL_WINDOWPOS_CENTERED_DISPLAY(screenIndex), SDL_WINDOWPOS_CENTERED_DISPLAY(screenIndex), windowWidth, windowHeight, video_flags);
+
 	if (!WZwindow)
 	{
 		std::string createWindowErrorStr = SDL_GetError();
@@ -2880,27 +2843,8 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 		throw WzCreateWindowError(createWindowErrorStr);
 	}
 
-	// Always set the fullscreen mode (so switching works to the desired mode, even if we don't start in fullscreen mode)
-	if (wzSetDefaultFullscreenDisplayMode())
-	{
-		if (fullscreen == WINDOW_MODE::fullscreen)
-		{
-			// queue a later transition to fullscreen mode
-			wzAsyncExecOnMainThread([]() {
-				// transition to fullscreen mode
-				wzChangeWindowMode(WINDOW_MODE::fullscreen);
-			});
-		}
-	}
-	else
-	{
-		if (fullscreen == WINDOW_MODE::fullscreen)
-		{
-			debug(LOG_ERROR, "Failed to initialize at fullscreen mode ([%d] [%u x %u]); reverting to windowed mode", screenIndex, war_GetFullscreenModeWidth(), war_GetFullscreenModeHeight());
-			wzChangeWindowMode(WINDOW_MODE::windowed);
-			fullscreen = WINDOW_MODE::windowed;
-		}
-	}
+	// Fullscreen is always desktop fullscreen (drops any display mode saved by another build)
+	wzChangeFullscreenDisplayMode(nullopt);
 
 	// Get resulting logical window size
 	int resultingWidth, resultingHeight = 0;
@@ -2919,6 +2863,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 			// Reduce the display scale
 			debug(LOG_WARNING, "Reducing the display scale level to the maximum supported for this window size: %u", maxDisplayScale);
 			setDisplayScale(maxDisplayScale);
+			war_SetDisplayScale(maxDisplayScale); // save the new display scale configuration
 			wzGetMinimumWindowSizeForDisplayScaleFactor(&minWindowWidth, &minWindowHeight);
 		}
 		else
@@ -2932,6 +2877,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 
 			// Attempt to default to base resolution at 100%
 			setDisplayScale(100);
+			war_SetDisplayScale(100); // save the new display scale configuration
 			wzGetMinimumWindowSizeForDisplayScaleFactor(&minWindowWidth, &minWindowHeight);
 
 			SDL_SetWindowSize(WZwindow, minWindowWidth, minWindowHeight);
@@ -2940,9 +2886,6 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 
 			// Center window on screen
 			SDL_SetWindowPosition(WZwindow, SDL_WINDOWPOS_CENTERED_DISPLAY(screenIndex), SDL_WINDOWPOS_CENTERED_DISPLAY(screenIndex));
-
-			// Wait for window size changes to be processed
-			SDL_SyncWindow(WZwindow);
 
 			// Re-request resulting window size
 			SDL_GetWindowSize(WZwindow, &resultingWidth, &resultingHeight);
@@ -2966,7 +2909,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 	// Set the minimum window size
 	SDL_SetWindowMinimumSize(WZwindow, minWindowWidth, minWindowHeight);
 
-#if !defined(WZ_OS_MAC) && !defined(__EMSCRIPTEN__) // Do not use this method to set the window icon on macOS or Emscripten
+#if !defined(WZ_OS_MAC) // Do not use this method to set the window icon on macOS.
 
 	#if SDL_BYTEORDER == SDL_BIG_ENDIAN
 		uint32_t rmask = 0xff000000;
@@ -2986,9 +2929,8 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 	// FIXME?
 	#pragma GCC diagnostic ignored "-Wcast-qual"
 #endif
-	SDL_Surface *surface_icon = SDL_CreateSurfaceFrom(wz2100icon.width, wz2100icon.height,
-								 SDL_GetPixelFormatForMasks(wz2100icon.bytes_per_pixel * 8, rmask, gmask, bmask, amask),
-								(void *)wz2100icon.pixel_data, wz2100icon.width * wz2100icon.bytes_per_pixel);
+	SDL_Surface *surface_icon = SDL_CreateRGBSurfaceFrom((void *)wz2100icon.pixel_data, wz2100icon.width, wz2100icon.height, wz2100icon.bytes_per_pixel * 8,
+	                            wz2100icon.width * wz2100icon.bytes_per_pixel, rmask, gmask, bmask, amask);
 #if defined(__GNUC__)
 	#pragma GCC diagnostic pop
 #endif
@@ -2996,7 +2938,7 @@ optional<SDL_gfx_api_Impl_Factory::Configuration> wzMainScreenSetup_CreateVideoW
 	if (surface_icon)
 	{
 		SDL_SetWindowIcon(WZwindow, surface_icon);
-		SDL_DestroySurface(surface_icon);
+		SDL_FreeSurface(surface_icon);
 	}
 	else
 	{
@@ -3260,7 +3202,7 @@ void failedToInitializeAnyGraphicsBackendMessage_internal(const std::vector<std:
 		nullptr /* .colorScheme */
 	};
 	int buttonid;
-	if (!SDL_ShowMessageBox(&messageboxdata, &buttonid)) {
+	if (SDL_ShowMessageBox(&messageboxdata, &buttonid) < 0) {
 		// error displaying message box
 		debug(LOG_FATAL, "Failed to display message box");
 	}
@@ -3270,8 +3212,9 @@ bool wzMainScreenSetup(optional<video_backend> backend, int antialiasing, WINDOW
 {
 	// Output linked SDL version
 	char buf[512];
-	auto linked_sdl_version = SDL_GetVersion();
-	ssprintf(buf, "Linked SDL version: %u.%u.%u\n", (unsigned int)SDL_VERSIONNUM_MAJOR(linked_sdl_version), (unsigned int)SDL_VERSIONNUM_MINOR(linked_sdl_version), (unsigned int)SDL_VERSIONNUM_MICRO(linked_sdl_version));
+	SDL_version linked_sdl_version;
+	SDL_GetVersion(&linked_sdl_version);
+	ssprintf(buf, "Linked SDL version: %u.%u.%u\n", (unsigned int)linked_sdl_version.major, (unsigned int)linked_sdl_version.minor, (unsigned int)linked_sdl_version.patch);
 	addDumpInfo(buf);
 	debug(LOG_WZ, "%s", buf);
 
@@ -3283,7 +3226,7 @@ bool wzMainScreenSetup(optional<video_backend> backend, int antialiasing, WINDOW
 
 #if defined(WZ_OS_MAC)
 	// on macOS, support maximizing to a fullscreen space (modern behavior)
-	if (!SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "1"))
+	if (SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "1") == SDL_FALSE)
 	{
 		debug(LOG_WARNING, "Failed to set hint: SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES");
 	}
@@ -3291,11 +3234,18 @@ bool wzMainScreenSetup(optional<video_backend> backend, int antialiasing, WINDOW
 
 #if defined(WZ_OS_WIN)
 	// on Windows, opt-in to SDL 2.24.0+'s DPI scaling support
-	// SDL_HINT_WINDOWS_DPI_AWARENESS does not appear to be needed if SDL_HINT_WINDOWS_DPI_SCALING is set
-	// But set it anyway for completeness
-	if (!SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2")) // TODO: NO longer needed with SDL3?
+	if (linked_sdl_version.major > 2 || (linked_sdl_version.major == 2 && linked_sdl_version.minor >= 24))
 	{
-		debug(LOG_WARNING, "Failed to set hint: SDL_HINT_WINDOWS_DPI_AWARENESS");
+		// SDL_HINT_WINDOWS_DPI_AWARENESS does not appear to be needed if SDL_HINT_WINDOWS_DPI_SCALING is set
+		// But set it anyway for completeness
+		if (SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2") == SDL_FALSE)
+		{
+			debug(LOG_ERROR, "Failed to set hint: SDL_HINT_WINDOWS_DPI_AWARENESS");
+		}
+		if (SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1") == SDL_FALSE)
+		{
+			debug(LOG_ERROR, "Failed to set hint: SDL_HINT_WINDOWS_DPI_SCALING");
+		}
 	}
 #endif
 
@@ -3357,7 +3307,6 @@ bool wzMainScreenSetup(optional<video_backend> backend, int antialiasing, WINDOW
 		}
 		if (success)
 		{
-			war_SetDisplayScale(wzGetCurrentDisplayScale()); // persist any auto-adjustments to the display scale
 			break;
 		}
 		else
@@ -3444,6 +3393,24 @@ void wzGetWindowToRendererScaleFactor(float *horizScaleFactor, float *vertScaleF
 	{
 		*vertScaleFactor = ((float)drawableHeight / (float)logicalWindowHeight); // Do **NOT** multiply by current_displayScaleFactor
 	}
+
+	int displayIndex = SDL_GetWindowDisplayIndex(WZwindow);
+	if (displayIndex >= 0)
+	{
+		float hdpi, vdpi;
+		if (SDL_GetDisplayDPI(displayIndex, nullptr, &hdpi, &vdpi) < 0)
+		{
+			debug(LOG_WARNING, "Failed to get the display (%d) DPI because : %s", displayIndex, SDL_GetError());
+		}
+		else
+		{
+			debug(LOG_WZ, "Display (%d) DPI: %f, %f", displayIndex, hdpi, vdpi);
+		}
+	}
+	else
+	{
+		debug(LOG_WARNING, "Failed to get the display index for the window because : %s", SDL_GetError());
+	}
 }
 
 // Calculates and returns the total scale factor from the game's coordinate system (in points)
@@ -3501,7 +3468,8 @@ void wzSetWindowIsResizable(bool resizable)
 		debug(LOG_WARNING, "wzSetWindowIsResizable called when window is not available");
 		return;
 	}
-	SDL_SetWindowResizable(WZwindow, resizable);
+	SDL_bool sdl_resizable = (resizable) ? SDL_TRUE : SDL_FALSE;
+	SDL_SetWindowResizable(WZwindow, sdl_resizable);
 
 	if (resizable)
 	{
@@ -3532,25 +3500,25 @@ bool wzIsWindowResizable()
  */
 static void handleActiveEvent(SDL_Event *event)
 {
-	if (event->type >= SDL_EVENT_WINDOW_FIRST && event->type <= SDL_EVENT_WINDOW_LAST)
+	if (event->type == SDL_WINDOWEVENT)
 	{
-		switch (event->window.type)
+		switch (event->window.event)
 		{
-		case SDL_EVENT_WINDOW_SHOWN :
+		case SDL_WINDOWEVENT_SHOWN:
 			debug(LOG_WZ, "Window %d shown", event->window.windowID);
 			break;
-		case SDL_EVENT_WINDOW_HIDDEN :
+		case SDL_WINDOWEVENT_HIDDEN:
 			debug(LOG_WZ, "Window %d hidden", event->window.windowID);
 			break;
-		case SDL_EVENT_WINDOW_EXPOSED :
+		case SDL_WINDOWEVENT_EXPOSED:
 			debug(LOG_WZ, "Window %d exposed", event->window.windowID);
 			break;
-		case SDL_EVENT_WINDOW_MOVED :
+		case SDL_WINDOWEVENT_MOVED:
 			debug(LOG_WZ, "Window %d moved to %d,%d", event->window.windowID, event->window.data1, event->window.data2);
 				// FIXME: Handle detecting which screen the window was moved to, and update saved war_SetScreen?
 			break;
-		case SDL_EVENT_WINDOW_RESIZED :
-		case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED :
+		case SDL_WINDOWEVENT_RESIZED:
+		case SDL_WINDOWEVENT_SIZE_CHANGED:
 			debug(LOG_WZ, "Window %d resized to %dx%d", event->window.windowID, event->window.data1, event->window.data2);
 			{
 				unsigned int oldWindowWidth = windowWidth;
@@ -3561,6 +3529,14 @@ static void handleActiveEvent(SDL_Event *event)
 
 				int newWindowWidth = 0, newWindowHeight = 0;
 				SDL_GetWindowSize(WZwindow, &newWindowWidth, &newWindowHeight);
+
+				if ((event->window.data1 != newWindowWidth) || (event->window.data2 != newWindowHeight))
+				{
+					// This can happen - so we use the values retrieved from SDL_GetWindowSize in any case - but
+					// log it for tracking down the SDL-related causes later.
+					debug(LOG_WARNING, "Received width and height (%d x %d) do not match those from GetWindowSize (%d x %d)", event->window.data1, event->window.data2, newWindowWidth, newWindowHeight);
+				}
+
 				handleWindowSizeChange(oldWindowWidth, oldWindowHeight, newWindowWidth, newWindowHeight);
 
 				// Store the new values (in case the user manually resized the window bounds)
@@ -3584,19 +3560,15 @@ static void handleActiveEvent(SDL_Event *event)
 					}
 					deferredDimensionReset.reset();
 				}
-				else
-				{
-					wzReduceDisplayScalingIfNeeded(newWindowWidth, newWindowHeight);
-				}
 			}
 			break;
-		case SDL_EVENT_WINDOW_MINIMIZED :
+		case SDL_WINDOWEVENT_MINIMIZED:
 			debug(LOG_INFO, "Window %d minimized", event->window.windowID);
 			break;
-		case SDL_EVENT_WINDOW_MAXIMIZED :
+		case SDL_WINDOWEVENT_MAXIMIZED:
 			debug(LOG_WZ, "Window %d maximized", event->window.windowID);
 			break;
-		case SDL_EVENT_WINDOW_RESTORED :
+		case SDL_WINDOWEVENT_RESTORED:
 			debug(LOG_INFO, "Window %d restored", event->window.windowID);
 			{
 				unsigned int oldWindowWidth = windowWidth;
@@ -3617,21 +3589,21 @@ static void handleActiveEvent(SDL_Event *event)
 				}
 			}
 			break;
-		case SDL_EVENT_WINDOW_MOUSE_ENTER :
+		case SDL_WINDOWEVENT_ENTER:
 			mouseInWindow = true;
 			debug(LOG_WZ, "Mouse entered window %d", event->window.windowID);
 			wzQueueRefreshCursor();
 			break;
-		case SDL_EVENT_WINDOW_MOUSE_LEAVE :
+		case SDL_WINDOWEVENT_LEAVE:
 			mouseInWindow = false;
 			debug(LOG_WZ, "Mouse left window %d", event->window.windowID);
 			break;
-		case SDL_EVENT_WINDOW_FOCUS_GAINED :
+		case SDL_WINDOWEVENT_FOCUS_GAINED:
 			windowHasFocus = true;
 			wzQueueRefreshCursor();
 			debug(LOG_WZ, "Window %d gained keyboard focus", event->window.windowID);
 			break;
-		case SDL_EVENT_WINDOW_FOCUS_LOST :
+		case SDL_WINDOWEVENT_FOCUS_LOST:
 			windowHasFocus = false;
 			debug(LOG_WZ, "Window %d lost keyboard focus", event->window.windowID);
 			for (unsigned int i = 0; i < KEY_MAXSCAN; i++)
@@ -3640,24 +3612,15 @@ static void handleActiveEvent(SDL_Event *event)
 				actualKeyState[i].state = KEY_UP;
 			}
 			break;
-		case SDL_EVENT_WINDOW_CLOSE_REQUESTED :
+		case SDL_WINDOWEVENT_CLOSE:
 			debug(LOG_WZ, "Window %d closed", event->window.windowID);
 			WZwindow = nullptr;
 			break;
-		case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED :
-		{
-			SDL_Window *window = SDL_GetWindowFromEvent(event);
-			if (window)
-			{
-				float scale = SDL_GetDisplayContentScale(SDL_GetDisplayForWindow(window));
-				debug(LOG_WZ, "SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED with display content scale: %f", scale);
-				// POSSIBLE TODO: Could try to automatically adjust the display scale setting if this changes...
-				// (We don't separate the WZ-configured display scale setting and the system-provided ContentDisplayScale currently, though)
-			}
+		case SDL_WINDOWEVENT_TAKE_FOCUS:
+			debug(LOG_WZ, "Window %d is being offered focus", event->window.windowID);
 			break;
-		}
 		default:
-			debug(LOG_WZ, "Window %d got unknown event %d", event->window.windowID, event->window.type);
+			debug(LOG_WZ, "Window %d got unknown event %d", event->window.windowID, event->window.event);
 			break;
 		}
 	}
@@ -3683,24 +3646,27 @@ void wzEventLoopOneFrame(void* arg)
 	{
 		switch (event.type)
 		{
-		case SDL_EVENT_KEY_UP:
-		case SDL_EVENT_KEY_DOWN:
+		case SDL_KEYUP:
+		case SDL_KEYDOWN:
 			inputHandleKeyEvent(&event.key);
 			break;
-		case SDL_EVENT_MOUSE_BUTTON_UP:
-		case SDL_EVENT_MOUSE_BUTTON_DOWN:
+		case SDL_MOUSEBUTTONUP:
+		case SDL_MOUSEBUTTONDOWN:
 			inputHandleMouseButtonEvent(&event.button);
 			break;
-		case SDL_EVENT_MOUSE_MOTION:
+		case SDL_MOUSEMOTION:
 			inputHandleMouseMotionEvent(&event.motion);
 			break;
-		case SDL_EVENT_MOUSE_WHEEL:
+		case SDL_MOUSEWHEEL:
 			inputHandleMouseWheelEvent(&event.wheel);
 			break;
-		case SDL_EVENT_TEXT_INPUT:	// SDL now handles text input differently
+		case SDL_WINDOWEVENT:
+			handleActiveEvent(&event);
+			break;
+		case SDL_TEXTINPUT:	// SDL now handles text input differently
 			inputhandleText(&event.text);
 			break;
-		case SDL_EVENT_QUIT:
+		case SDL_QUIT:
 #if defined(__EMSCRIPTEN__)
 			// Exit "soft fullscreen" - (as long as we aren't in "real" fullscreen mode)
 			emscripten_exit_soft_fullscreen();
@@ -3724,10 +3690,6 @@ void wzEventLoopOneFrame(void* arg)
 #endif
 			return;
 		default:
-			if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
-			{
-				handleActiveEvent(&event);
-			}
 			break;
 		}
 
@@ -3812,19 +3774,33 @@ void wzShutdown()
 // NOTE: wzBackendAttemptOpenURL should *not* be called directly - instead, call openURLInBrowser() from urlhelpers.h
 bool wzBackendAttemptOpenURL(const char *url)
 {
-	return SDL_OpenURL(url);
+#if SDL_VERSION_ATLEAST(2, 0, 14) // SDL >= 2.0.14
+	// Can use SDL_OpenURL to support many (not all) platforms if run-time SDL library is also >= 2.0.14
+	SDL_version linked_sdl_version;
+	SDL_GetVersion(&linked_sdl_version);
+	if ((linked_sdl_version.major > 2) || (linked_sdl_version.major == 2 && (linked_sdl_version.minor > 0 || (linked_sdl_version.minor == 0 && linked_sdl_version.patch >= 14))))
+	{
+		return (SDL_OpenURL(url) == 0);
+	}
+#endif
+	// SDL_OpenURL requires SDL >= 2.0.14
+	return false;
 }
 
 // Gets the system RAM in MiB
 uint64_t wzGetCurrentSystemRAM()
 {
+#if defined(__WINRT__)
+	return wzUWPGetAppMemoryLimitMiB();
+#else
 	int value = SDL_GetSystemRAM();
 	return (value > 0) ? static_cast<uint64_t>(value) : 0;
+#endif
 }
 
 uint32_t wzGetLogicalCPUCount()
 {
-	auto result = SDL_GetNumLogicalCPUCores();
+	auto result = SDL_GetCPUCount();
 	if (result <= 0)
 	{
 		debug(LOG_ERROR, "Failed to get logical CPU count - defaulting to 1");
@@ -3875,8 +3851,7 @@ bool wz_emscripten_enable_soft_fullscreen()
 	// Enable "soft fullscreen" - where the canvas automatically fills the window
 	debug(LOG_INFO, "Would enter soft fullscreen");
 	EmscriptenFullscreenStrategy strategy;
-	strategy.scaleMode = EMSCRIPTEN_FULLSCREEN_SCALE_STRETCH;
-	strategy.canvasResolutionScaleMode = EMSCRIPTEN_FULLSCREEN_CANVAS_SCALE_HIDEF;
+	strategy.scaleMode = EMSCRIPTEN_FULLSCREEN_CANVAS_SCALE_STDDEF;
 	strategy.filteringMode = EMSCRIPTEN_FULLSCREEN_FILTERING_DEFAULT;
 	strategy.canvasResizedCallback = wz_emscripten_window_resized_callback;
 	strategy.canvasResizedCallbackUserData = nullptr; // pointer to user data

@@ -397,6 +397,8 @@ static int sockopt_callback(void *clientp, curl_socket_t curlfd,
 			// Ignore and continue
 		}
 	}
+#elif defined(WZ_UWP)
+	// an app cannot start child processes, so there is nothing to inherit a socket
 #elif defined(WZ_OS_WIN)
 	if (::SetHandleInformation((HANDLE)curlfd, HANDLE_FLAG_INHERIT, 0) == 0)
 	{

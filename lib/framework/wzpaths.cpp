@@ -54,6 +54,11 @@ std::string getWZInstallPrefix()
 	{
 		prefixDir.resize(prefixDir.length() - dirSeparator.length()); // Remove trailing path separators
 	}
+#if defined(WZ_UWP)
+	// A Windows app: the base dir is the package folder, which is the prefix
+	// (the executable is at its top, "data" beside it)
+	return prefixDir;
+#endif
 	size_t binDirComponentsCount = 1;
 #ifdef WZ_BINDIR
 	// Trim off as many path components as are in WZ_BINDIR

@@ -102,7 +102,12 @@ std::error_condition GenericSystemErrorCategory::default_error_condition(int ev)
 
 std::string GetaddrinfoErrorCategory::message(int ev) const
 {
+#if defined(WZ_OS_WIN)
+	// (gai_strerror is gai_strerrorW when UNICODE is defined, as it is for UWP builds)
+	return gai_strerrorA(ev);
+#else
 	return gai_strerror(ev);
+#endif
 }
 
 std::string ZlibErrorCategory::message(int ev) const

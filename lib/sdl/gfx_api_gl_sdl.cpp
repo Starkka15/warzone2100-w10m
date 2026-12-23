@@ -19,9 +19,13 @@
 
 #include "lib/framework/frame.h"
 #include "gfx_api_gl_sdl.h"
-#include <SDL3/SDL_opengl.h>
-#include <SDL3/SDL_timer.h>
-#include <SDL3/SDL_hints.h>
+#include "sdl_backend_private.h"
+#if defined(__WINRT__)
+# include "platforms/w10m/uwp_helpers.h"
+#endif
+#include <SDL_opengl.h>
+#include <SDL_timer.h>
+#include <SDL_hints.h>
 #include <thread>
 #include <chrono>
 
@@ -36,19 +40,10 @@ sdl_OpenGL_Impl::sdl_OpenGL_Impl(SDL_Window* _window, bool _useOpenGLES, bool _u
 	useOpenGLESLibrary = _useOpenGLESLibrary;
 }
 
-#if defined( _MSC_VER )
-#pragma warning( push )
-#pragma warning( disable : 4191 ) // warning C4191: 'reinterpret_cast': unsafe conversion from 'SDL_FunctionPointer (__cdecl *)(const char *)' to 'GLADloadproc'
-#endif
-
 GLADloadproc sdl_OpenGL_Impl::getGLGetProcAddress()
 {
-	return reinterpret_cast<GLADloadproc>(SDL_GL_GetProcAddress);
+	return SDL_GL_GetProcAddress;
 }
-
-#if defined( _MSC_VER )
-#pragma warning( pop )
-#endif
 
 void sdl_OpenGL_Impl::setOpenGLESDriver(bool useOpenGLESLibrary)
 {
@@ -192,15 +187,28 @@ bool sdl_OpenGL_Impl::createGLContext()
 		debug_multiline(LOG_3D, glContextErrors);
 	}
 	debug(LOG_INFO, "Requested %s context", to_string(contextRequest).c_str());
+#if defined(__WINRT__)
+	{
+		// a new context's viewport is its surface's size: shows what ANGLE's swap chain got
+		typedef void (__stdcall *GetIntegervFunc)(unsigned int, int*);
+		int initialViewport[4] = { 0, 0, 0, 0 };
+		if (auto getIntegerv = reinterpret_cast<GetIntegervFunc>(SDL_GL_GetProcAddress("glGetIntegerv")))
+		{
+			getIntegerv(0x0BA2 /* GL_VIEWPORT */, initialViewport);
+		}
+		debug(LOG_INFO, "Surface size: %d x %d", initialViewport[2], initialViewport[3]);
+		wzUWPCaptureGraphicsDevice();
+	}
+#endif
 
 	int value = 0;
-	if (SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER, &value))
+	if (SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER, &value) == 0)
 	{
 		if (value == 0)
 		{
 			debug(LOG_ERROR, "OpenGL initialization did not give double buffering! (%d)", value);
 			debug(LOG_ERROR, "Double buffering is required for this game!");
-			SDL_GL_DestroyContext(WZglcontext);
+			SDL_GL_DeleteContext(WZglcontext);
 			return false;
 		}
 	}
@@ -221,7 +229,7 @@ bool sdl_OpenGL_Impl::createGLContext()
 		debug(log_type, "Double buffering is required for this game - if it isn't actually enabled, things will fail!");
 		if (log_type == LOG_ERROR)
 		{
-			SDL_GL_DestroyContext(WZglcontext);
+			SDL_GL_DeleteContext(WZglcontext);
 			return false;
 		}
 	}
@@ -233,19 +241,19 @@ bool sdl_OpenGL_Impl::createGLContext()
 	SDL_GL_GetAttribute(SDL_GL_ALPHA_SIZE, &a);
 	debug(LOG_3D, "Current values for: SDL_GL_RED_SIZE (%d), SDL_GL_GREEN_SIZE (%d), SDL_GL_BLUE_SIZE (%d), SDL_GL_ALPHA_SIZE (%d)", r, g, b, a);
 
-	if (!SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &value))
+	if (SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &value) != 0)
 	{
 		debug(LOG_3D, "Failed to get value for SDL_GL_DEPTH_SIZE (%s)", SDL_GetError());
 	}
 	debug(LOG_3D, "Current value for SDL_GL_DEPTH_SIZE: (%d)", value);
 
-	if (!SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &value))
+	if (SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &value) != 0)
 	{
 		debug(LOG_3D, "Failed to get value for SDL_GL_STENCIL_SIZE (%s)", SDL_GetError());
 	}
 	debug(LOG_3D, "Current value for SDL_GL_STENCIL_SIZE: (%d)", value);
 
-	if (!SDL_GL_GetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, &value))
+	if (SDL_GL_GetAttribute(SDL_GL_FRAMEBUFFER_SRGB_CAPABLE, &value) != 0)
 	{
 		debug(LOG_3D, "Failed to get value for SDL_GL_FRAMEBUFFER_SRGB_CAPABLE (%s)", SDL_GetError());
 	}
@@ -268,7 +276,7 @@ bool sdl_OpenGL_Impl::destroyGLContext()
 	{
 		return false;
 	}
-	SDL_GL_DestroyContext(WZglcontext);
+	SDL_GL_DeleteContext(WZglcontext);
 	return true;
 }
 
@@ -276,7 +284,7 @@ void sdl_OpenGL_Impl::swapWindow()
 {
 #if defined(WZ_OS_MAC)
 	// Workaround for OpenGL on macOS (see below)
-	const uint64_t swapStartTime = SDL_GetTicks();
+	const uint32_t swapStartTime = SDL_GetTicks();
 #endif
 
 	SDL_GL_SwapWindow(window);
@@ -286,13 +294,13 @@ void sdl_OpenGL_Impl::swapWindow()
 	// - If the OpenGL window is minimized (or occluded), SwapWindow may not wait for the vertical blanking interval
 	// - To workaround this, detect when we seem to be spinning without any wait, and sleep for a bit
 	static uint32_t numFramesNoVsync = 0;
-	static uint64_t lastSwapEndTime = 0;
+	static uint32_t lastSwapEndTime = 0;
 	const bool isMinimized = static_cast<bool>(SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
-	const uint64_t minFrameInterval = 1000 / ((isMinimized) ? 60 : 120);
-	const uint64_t minSwapEndTick = swapStartTime + 2;
-	uint64_t swapEndTime = SDL_GetTicks();
+	const uint32_t minFrameInterval = 1000 / ((isMinimized) ? 60 : 120);
+	const uint32_t minSwapEndTick = swapStartTime + 2;
+	uint32_t swapEndTime = SDL_GetTicks();
 	const uint32_t frameTime = swapEndTime - lastSwapEndTime;
-	if ((vsyncIsEnabled || isMinimized) && swapEndTime < minSwapEndTick && (frameTime < minFrameInterval))
+	if ((vsyncIsEnabled || isMinimized) && !SDL_TICKS_PASSED(swapEndTime, minSwapEndTick) && (frameTime < minFrameInterval))
 	{
 		const uint32_t leewayFramesBeforeThrottling = (isMinimized) ? 2 : 4;
 		if (leewayFramesBeforeThrottling < numFramesNoVsync)
@@ -315,7 +323,8 @@ void sdl_OpenGL_Impl::swapWindow()
 
 void sdl_OpenGL_Impl::getDrawableSize(int* w, int* h)
 {
-	SDL_GetWindowSizeInPixels(window, w, h);
+	SDL_GL_GetDrawableSize(window, w, h);
+	wzSDLApplyWinRTRenderScale(w, h);
 }
 
 bool to_sdl_swap_interval(gfx_api::context::swap_interval_mode mode, int &output_value)
@@ -360,7 +369,7 @@ bool sdl_OpenGL_Impl::setSwapInterval(gfx_api::context::swap_interval_mode mode)
 		debug(LOG_3D, "Unsupported swap_interval_mode for SDL OpenGL backend: %d", to_int(mode));
 		return false;
 	}
-	if (!SDL_GL_SetSwapInterval(interval))
+	if (SDL_GL_SetSwapInterval(interval) != 0)
 	{
 		debug(LOG_WARNING, "SDL_GL_SetSwapInterval(%d) failed with error (%s)", interval, SDL_GetError());
 		return false;
@@ -371,8 +380,7 @@ bool sdl_OpenGL_Impl::setSwapInterval(gfx_api::context::swap_interval_mode mode)
 
 gfx_api::context::swap_interval_mode sdl_OpenGL_Impl::getSwapInterval() const
 {
-	int interval = 0;
-	SDL_GL_GetSwapInterval(&interval);
+	int interval = SDL_GL_GetSwapInterval();
 	return from_sdl_swap_interval(interval);
 }
 

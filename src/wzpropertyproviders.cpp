@@ -397,6 +397,10 @@ static std::vector<std::string> Get_WinInstalledBinaries()
 static std::vector<std::string> Get_WinProcessModules(bool filenamesOnly = false)
 {
 	std::vector<std::string> processModules;
+#if defined(WZ_UWP)
+	// (psapi's module list is not there for apps)
+	return processModules;
+#else
 	std::vector<HMODULE> hMods(2048);
 	DWORD cbNeeded = 2048 * sizeof(HMODULE);
 	do {
@@ -466,6 +470,7 @@ static std::vector<std::string> Get_WinProcessModules(bool filenamesOnly = false
 	}
 
 	return processModules;
+#endif // defined(WZ_UWP)
 }
 #endif // defined(WZ_OS_WIN)
 

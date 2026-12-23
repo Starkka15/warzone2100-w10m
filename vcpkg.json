@@ -5,12 +5,12 @@
 	"dependencies": [
 		"physfs",
 		{
-			"name": "sdl3",
+			"name": "sdl2",
 			"default-features": true,
 			"platform": "!emscripten"
 		},
 		{
-			"name": "sdl3",
+			"name": "sdl2",
 			"default-features": true,
 			"features": [
 				"emscripten-pthreads"
@@ -44,7 +44,7 @@
 		},
 		{
 			"name": "gettext-libintl",
-			"platform": "!emscripten"
+			"platform": "!emscripten & !uwp"
 		},
 		{
 			"name": "openal-soft",
@@ -110,7 +110,7 @@
 			"description": "The Vulkan backend",
 			"dependencies": [
 				{
-					"name": "sdl3",
+					"name": "sdl2",
 					"default-features": true,
 					"features": [
 						"vulkan"

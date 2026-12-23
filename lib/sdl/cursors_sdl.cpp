@@ -26,10 +26,9 @@
 #include "lib/ivis_opengl/tex.h"
 #include "src/warzoneconfig.h"
 #include "cursors_sdl.h"
-#include <SDL3/SDL_mouse.h>
-#include <SDL3/SDL_surface.h>
-#include <SDL3/SDL_hints.h>
-#include <SDL3/SDL_version.h>
+#include <SDL_mouse.h>
+#include <SDL_surface.h>
+#include <SDL_hints.h>
 #include "sdl_backend_private.h"
 #include "cursor_sdl_helpers.h"
 
@@ -1271,14 +1270,15 @@ static void scaleCursorImageForUpload(iV_Image& cursorImage, int& hot_x, int& ho
 	horizontalScalePercentage = verticalScalePercentage = war_getCursorScale();
 
 #if defined(WZ_OS_WIN)
-	auto linked_sdl_version = SDL_GetVersion();
-	if ((SDL_VERSIONNUM_MAJOR(linked_sdl_version) == 3) && (SDL_VERSIONNUM_MINOR(linked_sdl_version) < 3))
+	if (SDL_GetHintBoolean(SDL_HINT_WINDOWS_DPI_SCALING, SDL_FALSE) == SDL_TRUE)
 	{
-		// Must manually scale the cursor image based on the content scale factor on Windows w/ SDL <= 3.2.x
-		// (Fixed in https://github.com/libsdl-org/SDL/pull/14285)
-		float contentScaleFactor = wzGetDisplayContentScale();
-		horizontalScalePercentage = static_cast<unsigned int>(horizontalScalePercentage * contentScaleFactor);
-		verticalScalePercentage = static_cast<unsigned int>(verticalScalePercentage * contentScaleFactor);
+		// Must manually scale the cursor image based on the window scale factor (in Windows w/ SDL 2.24.0+)
+		float horizWindowScaleFactor = 0.f, vertWindowScaleFactor = 0.f;
+		wzGetWindowToRendererScaleFactor(&horizWindowScaleFactor, &vertWindowScaleFactor);
+		assert(horizWindowScaleFactor != 0.f);
+		assert(vertWindowScaleFactor != 0.f);
+		horizontalScalePercentage = static_cast<unsigned int>(horizontalScalePercentage * horizWindowScaleFactor);
+		verticalScalePercentage = static_cast<unsigned int>(verticalScalePercentage * vertWindowScaleFactor);
 	}
 #endif
 
@@ -1299,13 +1299,6 @@ static void scaleCursorImageForUpload(iV_Image& cursorImage, int& hot_x, int& ho
 	}
 }
 
-SDL_Surface *SDL_CreateRGBSurfaceFrom(void *pixels, int width, int height, int depth, int pitch, Uint32 Rmask, Uint32 Gmask, Uint32 Bmask, Uint32 Amask)
-{
-	return SDL_CreateSurfaceFrom(width, height,
-								 SDL_GetPixelFormatForMasks(depth, Rmask, Gmask, Bmask, Amask),
-								 pixels, pitch);
-}
-
 SDL_Cursor* init_cursor_from_image(iV_Image&& sprite, int hot_x, int hot_y)
 {
 	scaleCursorImageForUpload(sprite, hot_x, hot_y);
@@ -1323,7 +1316,6 @@ SDL_Cursor* init_cursor_from_image(iV_Image&& sprite, int hot_x, int hot_y)
 #endif
 
 	SDL_Surface *surface = SDL_CreateRGBSurfaceFrom(sprite.bmp_w(), sprite.width(), sprite.height(), sprite.depth(), sprite.width() * 4, rmask, gmask, bmask, amask);
-
 	if (!surface)
 	{
 		debug(LOG_FATAL, "Failed to create cursor because: %s", SDL_GetError());
@@ -1337,7 +1329,7 @@ SDL_Cursor* init_cursor_from_image(iV_Image&& sprite, int hot_x, int hot_y)
 	}
 
 	// free up surface & image data
-	SDL_DestroySurface(surface);
+	SDL_FreeSurface(surface);
 	sprite.clear();
 
 	return pointer;
@@ -1432,6 +1424,10 @@ void wzSetCursor(CURSOR cur)
 
 void wzSDLReinitCursors()
 {
+#if defined(__WINRT__)
+	// no custom cursors in SDL's WinRT backend (and no pointer to show on a phone)
+	return;
+#endif
 	sdlFreeCursors();
 	war_GetColouredCursor() ? sdlInitColoredCursors() : sdlInitCursors();
 	SDL_SetCursor(aCursors[currentCursor]);
@@ -1444,6 +1440,10 @@ void wzQueueRefreshCursor()
 
 void wzApplyCursor()
 {
+#if defined(__WINRT__)
+	// no custom cursors in SDL's WinRT backend (and no pointer to show on a phone)
+	return;
+#endif
 	if (!cursorsEnabled) return;
 
 	// If mouse cursor options change, change cursors (used to only work on mouse options screen for some reason)
@@ -1469,6 +1469,10 @@ void wzApplyCursor()
 */
 void sdlInitColoredCursors()
 {
+#if defined(__WINRT__)
+	// no custom cursors in SDL's WinRT backend (and no pointer to show on a phone)
+	return;
+#endif
 	monoCursor = false;
 	aCursors[CURSOR_ARROW]       = init_system_cursor32(CURSOR_ARROW);
 	aCursors[CURSOR_DEST]        = init_system_ColorCursor(CURSOR_DEST, "images/intfac/image_cursor_dest.png");
@@ -1506,6 +1510,10 @@ void sdlInitColoredCursors()
 */
 void sdlInitCursors()
 {
+#if defined(__WINRT__)
+	// no custom cursors in SDL's WinRT backend (and no pointer to show on a phone)
+	return;
+#endif
 	monoCursor = true;
 	aCursors[CURSOR_ARROW]       = init_system_cursor32(CURSOR_ARROW);
 	aCursors[CURSOR_DEST]        = init_system_cursor32(CURSOR_DEST);
@@ -1548,7 +1556,7 @@ void sdlFreeCursors()
 		{
 			continue;
 		}
-		SDL_DestroyCursor(aCursors[i]);
+		SDL_FreeCursor(aCursors[i]);
 		aCursors[i] = nullptr;
 	}
 	cursorsEnabled = false;

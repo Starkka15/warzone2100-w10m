@@ -304,6 +304,11 @@ static INIReaderWriter loadConfigIniFile(const char* inputFile)
 
 
 // ////////////////////////////////////////////////////////////////////////////
+#if defined(WZ_UWP)
+// which set of phone starting settings has been applied to this configuration (0 = none)
+static int uwpDefaultsApplied = 0;
+#endif
+
 bool loadConfig()
 {
 	auto ini = loadConfigIniFile(fileName);
@@ -722,6 +727,24 @@ bool loadConfig()
 		war_setShadowMapResolution(value.value());
 	}
 
+#if defined(WZ_UWP)
+	// Starting settings for a phone's GPU, applied once (the options screens can change them afterwards)
+	uwpDefaultsApplied = iniGetInteger("w10mDefaults", 0).value();
+	if (uwpDefaultsApplied < 1)
+	{
+		setTextureSize(512);
+		setDrawShadows(false);
+		war_setShadowMapResolution(1024);
+		uwpDefaultsApplied = 1;
+	}
+	if (uwpDefaultsApplied < 2)
+	{
+		// the tile-textured terrain: the blended kinds cost the GPU several times as much
+		setTerrainShaderQuality(TerrainShaderQuality::CLASSIC);
+		uwpDefaultsApplied = 2;
+	}
+#endif
+
 	{
 		auto value = iniGetBoolOpt("pointLightsPerpixel");
 		war_setPointLightPerPixelLighting(value.value_or(false));
@@ -927,6 +950,9 @@ bool saveConfig()
 	iniSetInteger("terrainShadows", (int)(getDrawTerrainShadows()));
 	iniSetInteger("shadowFilterSize", (int)war_getShadowFilterSize());
 	iniSetInteger("shadowMapResolution", (int)war_getShadowMapResolution());
+#if defined(WZ_UWP)
+	iniSetInteger("w10mDefaults", uwpDefaultsApplied);
+#endif
 	iniSetBool("pointLightsPerpixel", war_getPointLightPerPixelLighting());
 	iniSetString("defaultSkirmishAI", getDefaultSkirmishAI());
 	iniSetBool("audioCueGroupReporting", war_getPlayAudioCue_GroupReporting());

@@ -6,6 +6,28 @@
 
 <p align="center">Warzone 2100 is a <b>free, open source, 3D real-time strategy game</b> with a story-driven single-player campaign, online multi-player, offline skirmish, and more.</p>
 
+# Windows 10 Mobile port
+
+This fork is Warzone 2100 4.7.0 built as a UWP app for Windows 10 Mobile phones (32-bit ARM). It is tested on a Lumia 950 (build 15254), where the first campaign mission runs at about 36-48 FPS.
+
+> **About this port.** This port isn't mine to gatekeep. It's a basic starting point to build on (features, fixes, polish), not a finished or maintained product. If you feel up to it, feel free to continue the work; forks and pull requests are welcome.
+
+**Install:** from the [releases](../../releases), install `Warzone2100W10M.cer`, then `Microsoft.VCLibs.arm.14.00.appx`, then `Warzone2100_arm.appx` (through the Device Portal, or by opening them on the phone with Developer Mode on).
+
+**Controls:** a tap is a mouse click. The cluster in the bottom right switches taps between left and right click, switches the arrows between scrolling and rotating the camera, and zooms with `+` and `-`. The minimap is in the top right and the options gear in the top left.
+
+**How it differs from upstream 4.7.0:**
+
+- SDL2 instead of SDL3 (SDL3 has no UWP support): `lib/sdl` is the 4.6.1 backend, adapted.
+- OpenGL ES through ANGLE on Direct3D 11 is the only graphics backend. The package ships Microsoft's `ANGLE.WindowsStore` 2.1.13, the last ANGLE that loads on build 15254.
+- The picture is drawn at 720 rows and stretched to the screen; the interface is laid out for 576 rows.
+- Phone defaults: classic terrain, 512 textures, object shadows off. ETC2 texture compression is off (that ANGLE crashes on it).
+- On-screen touch controls (`src/touchcontrols.cpp`).
+
+**Not working yet:** campaign videos, translations (English only), the crash handler.
+
+**Build:** Visual Studio 2022 with the UWP and ARM tools, Windows SDK 10.0.22621, and a vcpkg checkout at the `builtin-baseline` of `vcpkg.json` (set `WZ_VCPKG_ROOT`). Then, in `platforms/w10m`: `build-deps.cmd arm`, `build.cmd arm`, `package.ps1 -Arch arm -Version 4.7.0.x`. `deploy.ps1` installs over the Device Portal and fetches logs and crash dumps.
+
 # Highlights
 
 - Remastered single-player campaign with expanding persistent bases, away missions, and more

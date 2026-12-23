@@ -8,7 +8,8 @@ set_source_files_properties("${wz2100_autorevision_cache_file}" PROPERTIES GENER
 set_source_files_properties("${wz2100_autorevision_h_file}" PROPERTIES GENERATED TRUE)
 
 # On Windows, configure warzone2100.rc and the .manifest with updated version info
-if(CMAKE_SYSTEM_NAME MATCHES "Windows")
+# (UWP: the package's AppxManifest.xml carries this instead)
+if(CMAKE_SYSTEM_NAME MATCHES "Windows" AND NOT WZ_UWP)
 	# warzone2100.manifest
 	set(_manifest_template_file "${CMAKE_SOURCE_DIR}/platforms/windows/warzone2100.manifest.in")
 	set(_manifest_output_file "${CMAKE_CURRENT_BINARY_DIR}/warzone2100.manifest")
@@ -92,7 +93,10 @@ file(GLOB HEADERS "*.h" "3rdparty/*.h" "titleui/*.h" "titleui/*/*.h" "hci/*.h" "
 file(GLOB SRC "*.cpp" "3rdparty/*.cpp" "titleui/*.cpp" "titleui/*/*.cpp" "hci/*.cpp" "input/*.cpp" "screens/*.cpp" "steering/*.cpp")
 
 set(_additionalSourceFiles)
-if(CMAKE_SYSTEM_NAME MATCHES "Windows")
+if(WZ_UWP)
+	# SDL2 has no SDL2main for WinRT: the app supplies WinMain itself
+	set(_additionalSourceFiles "${CMAKE_SOURCE_DIR}/platforms/w10m/winrt_main.cpp")
+elseif(CMAKE_SYSTEM_NAME MATCHES "Windows")
 	set(_additionalSourceFiles "${CMAKE_CURRENT_BINARY_DIR}/warzone2100.rc")
 endif()
 
@@ -117,6 +121,12 @@ if(CMAKE_SYSTEM_NAME MATCHES "Windows")
 	# Add the "/MANIFEST:NO" linker flag (if supported) because a manifest is already included by warzone2100.rc
 	# (This is required for MSVC builds)
 	ADD_TARGET_LINK_FLAGS_IF_SUPPORTED(TARGET warzone2100 LINK_FLAGS "/MANIFEST:NO" CACHED_RESULT_NAME LINK_FLAG_SLASH_MANFIEST_NO_SUPPORTED)
+endif()
+
+if(WZ_UWP)
+	# winrt_main.cpp needs SDL's headers (the backend links SDL privately)
+	get_target_property(_wz_sdl_backend_includes sdl-backend INCLUDE_DIRECTORIES)
+	set_property(SOURCE "${CMAKE_SOURCE_DIR}/platforms/w10m/winrt_main.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${_wz_sdl_backend_includes}")
 endif()
 
 if(MSVC)

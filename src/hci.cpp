@@ -56,6 +56,7 @@
 #include "edit3d.h"
 #include "game.h"
 #include "hci.h"
+#include "touchcontrols.h"
 #include "ingameop.h"
 #include "intdisplay.h"
 #include "intelmap.h"
@@ -2253,6 +2254,12 @@ std::string W_INGAMEOPTIONS_BUTTON::getTip()
 	}
 }
 
+#if defined(WZ_TOUCH_CONTROLS)
+static const bool optionsButtonAtLeft = true;
+#else
+static const bool optionsButtonAtLeft = false;
+#endif
+
 bool intAddInGameOptionsButton()
 {
 	bool hiddenOptionsButton = war_getOptionsButtonVisibility() == 0;
@@ -2285,7 +2292,8 @@ bool intAddInGameOptionsButton()
 			ASSERT_OR_RETURN(, psIngameOptButton != nullptr, "Wrong button type?");
 			int w = psWidget->width();
 			int h = psWidget->height();
-			int x0 = screenWidth - (w + psIngameOptButton->getMarginX());
+			// (with touch controls it is in the top left: the radar has the top right corner)
+			int x0 = optionsButtonAtLeft ? psIngameOptButton->getMarginX() : (screenWidth - (w + psIngameOptButton->getMarginX()));
 			int y0 = psIngameOptButton->getMarginTop();
 			psWidget->setGeometry(x0, y0, w, h);
 		}));
@@ -2328,6 +2336,9 @@ bool intAddReticule()
 	{
 		return true; // all fine
 	}
+#if defined(WZ_TOUCH_CONTROLS)
+	touchControlsAdd();
+#endif
 	auto const &parent = psWScreen->psForm;
 	auto retForm = std::make_shared<IntFormAnimated>(false);
 	parent->attach(retForm);
@@ -2374,6 +2385,9 @@ void intRemoveReticule()
 	if (ReticuleUp == true)
 	{
 		widgDelete(psWScreen, IDRET_FORM);		// remove reticule
+#if defined(WZ_TOUCH_CONTROLS)
+		touchControlsRemove();
+#endif
 		ReticuleUp = false;
 	}
 }

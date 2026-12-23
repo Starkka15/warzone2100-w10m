@@ -35,6 +35,7 @@
 
 #include "action.h"
 #include "display.h"
+#include "touchcontrols.h"
 #include "droid.h"
 #include "fpath.h"
 #include "group.h"
@@ -1055,7 +1056,28 @@ static void handleCameraScrolling()
 		return;
 	}
 
+#if defined(WZ_TOUCH_CONTROLS)
+	{
+		// the on-screen arrows: scroll the map, or turn and tilt the camera
+		const TouchControlsHeld touchHeld = touchControlsGetHeld();
+		if (touchHeld.rotate)
+		{
+			if (touchHeld.leftRight < 0) { kf_RotateLeft(); }
+			if (touchHeld.leftRight > 0) { kf_RotateRight(); }
+			if (touchHeld.upDown > 0) { kf_PitchBack(); }
+			if (touchHeld.upDown < 0) { kf_PitchForward(); }
+		}
+		else
+		{
+			scrollDirLeftRight += touchHeld.leftRight;
+			scrollDirUpDown += touchHeld.upDown;
+		}
+	}
+	// (no scrolling at the screen's edges: the "mouse" stays wherever the last touch was)
+	if (false)
+#else
 	if (shouldProcessEdgeScroll())
+#endif
 	{
 		if (mouseY() < BOUNDARY_Y)
 		{

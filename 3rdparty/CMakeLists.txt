@@ -315,6 +315,11 @@ if (ENABLE_GNS_NETWORK_BACKEND)
 	# Avoid absl symbol leaks with protobuf>=22.0.0 by always passing -DNDEBUG
 	if(TARGET GameNetworkingSockets_s)
 		target_compile_options(GameNetworkingSockets_s PRIVATE -DNDEBUG)
+		if(MSVC)
+			# minbase_identify.h tells the byte order from GCC-style macros or x86;
+			# it does not know MSVC's ARM targets. Windows is little-endian on all of them.
+			target_compile_definitions(GameNetworkingSockets_s PRIVATE VALVE_LITTLE_ENDIAN=1)
+		endif()
 	endif()
 	unset(BUILD_SHARED_LIB CACHE)
 else()

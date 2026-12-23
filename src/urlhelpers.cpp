@@ -20,7 +20,7 @@
 #include "urlhelpers.h"
 #include "lib/framework/frame.h"
 
-#if defined(WZ_OS_WIN)
+#if defined(WZ_OS_WIN) && !defined(WZ_UWP)
 # include <shellapi.h> /* For ShellExecuteEx  */
 # include <shlwapi.h> /* For UrlCanonicalize */
 # include <objbase.h> /* For CoInitializeEx */
@@ -142,7 +142,7 @@ bool openURLInBrowser(char const *url)
 
 	//FIXME: There is no decent way we can re-init the display to switch to window or fullscreen within game. refs: screenToggleMode().
 
-#if defined(WZ_OS_WIN) // Desktop Windows
+#if defined(WZ_OS_WIN) && !defined(WZ_UWP) // Desktop Windows (an app opens links through the backend, below)
 	std::vector<wchar_t> wUrl;
 	if (!win_utf8ToUtf16(url, wUrl))
 	{
@@ -253,7 +253,10 @@ std::string urlEncode(const char* urlFragment)
 
 bool openFolderInDefaultFileManager(const char* path)
 {
-#if defined(WZ_OS_WIN)
+#if defined(WZ_UWP)
+	// (an app cannot start the file manager on a path)
+	return false;
+#elif defined(WZ_OS_WIN)
 	std::vector<wchar_t> wPath;
 	if (!win_utf8ToUtf16(path, wPath))
 	{

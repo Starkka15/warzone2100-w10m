@@ -25,7 +25,9 @@
 #include "dumpinfo.h"
 #include <LaunchInfo.h>
 
-#if defined(WZ_OS_WIN)
+#if defined(WZ_UWP)
+// no handler of our own: see CMakeLists.txt
+#elif defined(WZ_OS_WIN)
 #include <tchar.h>
 #if defined( _MSC_VER )
 	// Silence warning when using MSVC + the Windows 7 SDK (required for XP compatibility)
@@ -782,7 +784,9 @@ void setupExceptionHandler(int argc, const char * const *argv, const char *packa
 	dbgDumpInit(argc, argv, packageVersion);
 #endif
 
-#if defined(WZ_OS_WIN)
+#if defined(WZ_UWP)
+	(void)writeDir; (void)portable_mode;
+#elif defined(WZ_OS_WIN)
 	ExchndlSetup(packageVersion, writeDir, portable_mode);
 #elif defined(WZ_OS_UNIX) && !defined(WZ_OS_MAC) && !defined(__EMSCRIPTEN__)
 	programCommand = argv[0];
@@ -805,7 +809,9 @@ void setupExceptionHandler(int argc, const char * const *argv, const char *packa
 }
 bool OverrideRPTDirectory(const char *newPath)
 {
-# if defined(WZ_OS_WIN)
+# if defined(WZ_UWP)
+	(void)newPath;
+# elif defined(WZ_OS_WIN)
 	wchar_t buf[MAX_PATH];
 
 	if (!MultiByteToWideChar(CP_UTF8, 0, newPath, -1, buf, MAX_PATH))

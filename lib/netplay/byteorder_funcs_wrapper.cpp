@@ -23,7 +23,7 @@
 
 // bring in the original `htonl`/`htons`/`ntohs`/`htohl` functions
 #if defined WZ_OS_WIN
-# include <winsock.h>
+# include <winsock2.h>
 #else // *NIX / *BSD variants
 # include <arpa/inet.h>
 #endif

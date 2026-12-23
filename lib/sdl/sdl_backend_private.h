@@ -30,7 +30,7 @@ using nonstd::optional;
 using nonstd::nullopt;
 
 void wzGetWindowToRendererScaleFactor(float *horizScaleFactor, float *vertScaleFactor);
-float wzGetDisplayContentScale();
+void wzSDLApplyWinRTRenderScale(int* w, int* h);
 
 class VideoInitProgress
 {

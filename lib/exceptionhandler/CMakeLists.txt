@@ -8,7 +8,9 @@ set_property(TARGET exception-handler PROPERTY FOLDER "lib")
 include(WZTargetConfiguration)
 WZ_TARGET_CONFIGURATION(exception-handler)
 
-if(CMAKE_SYSTEM_NAME MATCHES "Windows")
+# (UWP: the desktop handler's tools - dbghelp minidumps, message boxes, shell
+#  folders - are not there for an app; Windows keeps the crash dumps itself)
+if(CMAKE_SYSTEM_NAME MATCHES "Windows" AND NOT WZ_UWP)
 	if("${CMAKE_CXX_COMPILER_ID}" MATCHES "GNU" AND ${CMAKE_CROSSCOMPILING})
 		# Cross-compiling for Windows with MINGW
 		target_sources(exception-handler PRIVATE "exchndl_mingw.cpp")

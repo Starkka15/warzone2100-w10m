@@ -181,6 +181,8 @@ struct gl_pipeline_state_object final : public gfx_api::pipeline_state_object
 {
 	gfx_api::state_description desc;
 	GLuint program = 0;
+	std::string uwpDiagName; // (which shaders this is, for the WZ_UWP_TRACE_DRAWS diagnostic)
+	bool uwpFlushAfterDraw = false; // (see UWP_TRACE_DRAW in gfx_api_gl.cpp)
 	GLuint vertexShader = 0;
 	GLuint fragmentShader = 0;
 	std::vector<gfx_api::vertex_buffer> vertex_buffer_desc;

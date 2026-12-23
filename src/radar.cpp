@@ -40,6 +40,7 @@
 #include "component.h"
 #include "console.h"
 #include "radar.h"
+#include "touchcontrols.h"
 #include "mapdisplay.h"
 #include "hci.h"
 #include "geometry.h"
@@ -220,6 +221,10 @@ static void radarSize(int ZoomLevel)
 		radarCenterX = pie_GetVideoBufferWidth() - BASE_GAP * 4 - static_cast<int>(radarWidth) / 2;
 		radarCenterY = pie_GetVideoBufferHeight() - BASE_GAP * 4 - static_cast<int>(radarHeight) / 2;
 	}
+#if defined(WZ_TOUCH_CONTROLS)
+	// top right (under the options button): the bottom right holds the touch controls
+	radarCenterY = touchControlsRadarTop() + static_cast<int>(rotateRadar ? MAX(radarWidth, radarHeight) : radarHeight) / 2;
+#endif
 	debug(LOG_WZ, "radar=(%u,%u) tex=(%zu,%zu) size=(%zu,%zu)", radarCenterX, radarCenterY, radarTexWidth, radarTexHeight, radarWidth, radarHeight);
 
 	if (pRadarWidget)

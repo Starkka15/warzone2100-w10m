@@ -24,7 +24,7 @@
 #ifdef WZ_OS_UNIX
 # include <errno.h>
 #elif defined(WZ_OS_WIN)
-# include <winsock.h> // WSAGetLastError
+# include <winsock2.h> // WSAGetLastError
 #endif
 
 namespace tcp

@@ -25,6 +25,7 @@
 #define __INCLUDED_LIB_SDL_CURSORS_SDL_H__
 
 #include "lib/framework/cursors.h"
+#include <SDL_mouse.h>
 
 void sdlInitCursors();
 void sdlInitColoredCursors();

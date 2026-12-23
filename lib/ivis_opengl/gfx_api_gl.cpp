@@ -61,6 +61,15 @@
 # define WZ_GL_TIMER_QUERY_SUPPORTED
 #endif
 
+#if defined(WZ_UWP)
+// #define WZ_UWP_TRACE_DRAWS // (see uwpTraceDraw)
+#include <chrono>
+#include <map>
+#include <algorithm>
+// platforms/w10m/uwp_helpers.cpp
+long wzUWPGetGraphicsDeviceRemovedReason();
+#endif
+
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/html5_webgl.h>
 # if defined(WZ_STATIC_GL_BINDINGS)
@@ -1189,6 +1198,8 @@ desc(createInfo.state_desc), vertex_buffer_desc(createInfo.attribute_description
 		fragmentShaderHeader += "#if __VERSION__ >= 300\nprecision lowp sampler2DShadow;\nprecision lowp sampler2DArrayShadow;\n#endif\n";
 	}
 
+	uwpDiagName = shader_to_file_table.at(createInfo.shader_mode).vertex_file + " + " + shader_to_file_table.at(createInfo.shader_mode).fragment_file;
+	uwpFlushAfterDraw = (uwpDiagName.find("terrain") != std::string::npos);
 	build_program(ctx,
 				  fragmentHighpFloatAvailable, fragmentHighpIntAvailable, patchFragmentShaderMipLodBias,
 				  shader_to_file_table.at(createInfo.shader_mode).friendly_name,
@@ -2855,11 +2866,72 @@ void gl_context::set_uniforms(const size_t& first, const std::vector<std::tuple<
 	current_program->set_uniforms(first, uniform_blocks);
 }
 
+#if defined(WZ_UWP_TRACE_DRAWS)
+// Diagnostic for a GPU that hangs: wait for each draw to finish and ask Direct3D whether the
+// device survived it, so the log names the shaders of the draw that did it. (Very slow.)
+static bool uwpTracingDraw = false;
+// time spent waiting for each kind of draw (microseconds, number of draws), since the last report
+static std::map<std::string, std::pair<long long, long long>> uwpDrawCosts;
+static void uwpTraceFrameEnd()
+{
+	static int frames = 0;
+	static auto periodStart = std::chrono::steady_clock::now();
+	if (++frames < 20)
+	{
+		return;
+	}
+	const double periodMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - periodStart).count();
+	std::vector<std::pair<std::string, std::pair<long long, long long>>> sorted(uwpDrawCosts.begin(), uwpDrawCosts.end());
+	std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+	debug(LOG_INFO, "Draw costs: %.1f ms a frame over %d frames", periodMs / frames, frames);
+	for (size_t i = 0; i < sorted.size() && i < 12; ++i)
+	{
+		debug(LOG_INFO, "  %7.2f ms a frame, %5.1f draws a frame: %s", (sorted[i].second.first / 1000.0) / frames, static_cast<double>(sorted[i].second.second) / frames, sorted[i].first.c_str());
+	}
+	uwpDrawCosts.clear();
+	frames = 0;
+	periodStart = std::chrono::steady_clock::now();
+}
+static void uwpTraceDraw(gl_pipeline_state_object* pso, const char* kind, size_t count, size_t instances)
+{
+	static std::unordered_set<std::string> seenOk;
+	uwpTracingDraw = true;
+	const auto finishStart = std::chrono::steady_clock::now();
+	glFinish();
+	const auto finishTime = std::chrono::steady_clock::now() - finishStart;
+	uwpTracingDraw = false;
+	{
+		auto& cost = uwpDrawCosts[(pso ? pso->uwpDiagName : std::string("(no pipeline)")) + " " + kind];
+		cost.first += std::chrono::duration_cast<std::chrono::microseconds>(finishTime).count();
+		cost.second += 1;
+	}
+	const long reason = wzUWPGetGraphicsDeviceRemovedReason();
+	const std::string name = pso ? pso->uwpDiagName : std::string("(no pipeline)");
+	if (reason != 0)
+	{
+		debug(LOG_FATAL, "Graphics device lost (0x%08lx) by %s with shaders [%s]: count %zu, instances %zu", static_cast<unsigned long>(reason), kind, name.c_str(), count, instances);
+		abort();
+	}
+	if (seenOk.insert(name + kind).second)
+	{
+		debug(LOG_INFO, "Draw OK: %s with shaders [%s]", kind, name.c_str());
+	}
+}
+# define UWP_TRACE_DRAW(kind, count, instances) uwpTraceDraw(current_program, kind, count, instances)
+#elif defined(WZ_UWP)
+// Windows resets a GPU that works on one batch of commands for about two seconds ("device
+// hung"), and a phone's GPU can need that long for a frame's worth: hand the terrain, the
+// most expensive part, over on its own.
+# define UWP_TRACE_DRAW(kind, count, instances) do { if (current_program && current_program->uwpFlushAfterDraw) { glFlush(); } } while (0)
+#else
+# define UWP_TRACE_DRAW(kind, count, instances)
+#endif
 void gl_context::draw(const size_t& offset, const size_t &count, const gfx_api::primitive_type &primitive)
 {
 	ASSERT(offset <= static_cast<size_t>(std::numeric_limits<GLint>::max()), "offset (%zu) exceeds GLint max", offset);
 	ASSERT(count <= static_cast<size_t>(std::numeric_limits<GLsizei>::max()), "count (%zu) exceeds GLsizei max", count);
 	glDrawArrays(to_gl(primitive), static_cast<GLint>(offset), static_cast<GLsizei>(count));
+	UWP_TRACE_DRAW("draw", count, 1);
 }
 
 void gl_context::draw_instanced(const std::size_t& offset, const std::size_t &count, const gfx_api::primitive_type &primitive, std::size_t instance_count)
@@ -2869,12 +2941,14 @@ void gl_context::draw_instanced(const std::size_t& offset, const std::size_t &co
 	ASSERT(count <= static_cast<size_t>(std::numeric_limits<GLsizei>::max()), "count (%zu) exceeds GLsizei max", count);
 	ASSERT(instance_count <= static_cast<size_t>(std::numeric_limits<GLsizei>::max()), "instance_count (%zu) exceeds GLsizei max", count);
 	wz_dyn_glDrawArraysInstanced(to_gl(primitive), static_cast<GLint>(offset), static_cast<GLsizei>(count), static_cast<GLsizei>(instance_count));
+	UWP_TRACE_DRAW("draw_instanced", count, instance_count);
 }
 
 void gl_context::draw_elements(const size_t& offset, const size_t &count, const gfx_api::primitive_type &primitive, const gfx_api::index_type& index)
 {
 	ASSERT(count <= static_cast<size_t>(std::numeric_limits<GLsizei>::max()), "count (%zu) exceeds GLsizei max", count);
 	glDrawElements(to_gl(primitive), static_cast<GLsizei>(count), to_gl(index), reinterpret_cast<void*>(offset));
+	UWP_TRACE_DRAW("draw_elements", count, 1);
 }
 
 void gl_context::draw_elements_instanced(const std::size_t& offset, const std::size_t &count, const gfx_api::primitive_type &primitive, const gfx_api::index_type& index, std::size_t instance_count)
@@ -2883,6 +2957,7 @@ void gl_context::draw_elements_instanced(const std::size_t& offset, const std::s
 	ASSERT(count <= static_cast<size_t>(std::numeric_limits<GLsizei>::max()), "count (%zu) exceeds GLsizei max", count);
 	ASSERT(instance_count <= static_cast<size_t>(std::numeric_limits<GLsizei>::max()), "instance_count (%zu) exceeds GLsizei max", count);
 	wz_dyn_glDrawElementsInstanced(to_gl(primitive), static_cast<GLsizei>(count), to_gl(index), reinterpret_cast<void*>(offset),  static_cast<GLsizei>(instance_count));
+	UWP_TRACE_DRAW("draw_elements_instanced", count, instance_count);
 }
 
 void gl_context::set_polygon_offset(const float& offset, const float& slope)
@@ -3384,6 +3459,18 @@ static void GLAPIENTRY khr_callback(GLenum source, GLenum type, GLuint id, GLenu
 		}
 	}
 	debugLogFromGfxCallback(log_level, "GL::%s(%s:%s) : %s", cbsource(source), cbtype(type), cbseverity(severity), (message != nullptr) ? message : "");
+#if defined(WZ_UWP)
+	// ANGLE: Direct3D dropped the device. Nothing can be drawn from here on, and every call
+	// would log this again, so say why and stop.
+#if defined(WZ_UWP_TRACE_DRAWS)
+	if (uwpTracingDraw) { return; } // (uwpTraceDraw reports it, with the draw that did it)
+#endif
+	if (message != nullptr && strstr(message, "Context has been lost") != nullptr)
+	{
+		debug(LOG_FATAL, "The graphics device was lost (Direct3D reason: 0x%08lx). Warzone 2100 has to close.", static_cast<unsigned long>(wzUWPGetGraphicsDeviceRemovedReason()));
+		abort(); // (leaves a crash dump that shows which call found the device gone)
+	}
+#endif
 }
 
 #endif // defined(WZ_GL_KHR_DEBUG_SUPPORTED)
@@ -4200,7 +4287,30 @@ void gl_context::beginRenderPass()
 void gl_context::endRenderPass()
 {
 	frameNum = std::max<size_t>(frameNum + 1, 1);
+#if defined(WZ_UWP_TRACE_DRAWS)
+	uwpTraceFrameEnd();
+#endif
+#if defined(WZ_UWP)
+	{
+		// (while the port is being tuned: how long frames take, and how much of that is the swap)
+		static auto uwpPeriodStart = std::chrono::steady_clock::now();
+		static double uwpSwapMs = 0.;
+		static int uwpFrames = 0;
+		const auto uwpSwapStart = std::chrono::steady_clock::now();
+		backend_impl->swapWindow();
+		const auto uwpNow = std::chrono::steady_clock::now();
+		uwpSwapMs += std::chrono::duration<double, std::milli>(uwpNow - uwpSwapStart).count();
+		if (++uwpFrames >= 100)
+		{
+			debug(LOG_INFO, "Frames: %.1f ms each (%.1f ms of it in the swap)", std::chrono::duration<double, std::milli>(uwpNow - uwpPeriodStart).count() / uwpFrames, uwpSwapMs / uwpFrames);
+			uwpPeriodStart = uwpNow;
+			uwpSwapMs = 0.;
+			uwpFrames = 0;
+		}
+	}
+#else
 	backend_impl->swapWindow();
+#endif
 	glUseProgram(0);
 	current_program = nullptr;
 #if !defined(__EMSCRIPTEN__)
@@ -4611,7 +4721,15 @@ void gl_context::initPixelFormatsSupport()
 	//		- To handle this, really restrict when it's permitted on desktop - only permit if S3TC is *not* supported
 	// OpenGL ES: Mandatory in OpenGL ES 3.0+
 	// IMPORTANT: **MUST** come after S3TC/DXT & RGTC is checked !!
-	if ((gles && GLAD_GL_ES_VERSION_3_0) || (!gles && GLAD_GL_ARB_ES3_compatibility))
+#if defined(WZ_UWP)
+	// The ANGLE build for Windows Store apps has no ETC2/EAC in Direct3D: it unpacks them in
+	// software, and crashes in glCompressedTexImage3D doing that for a texture array.
+	// S3TC (above) is what the hardware has; texture arrays stay uncompressed.
+	const bool skipETC2 = true;
+#else
+	const bool skipETC2 = false;
+#endif
+	if (!skipETC2 && ((gles && GLAD_GL_ES_VERSION_3_0) || (!gles && GLAD_GL_ARB_ES3_compatibility)))
 	{
 		// NOTES:
 		// OpenGL ES 3.0+ claims it is supported for 2d texture arrays

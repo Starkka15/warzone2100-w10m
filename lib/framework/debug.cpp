@@ -29,6 +29,9 @@
 
 #include <string.h>
 #include <stdio.h>
+#if defined(WZ_UWP)
+# include <io.h> // _commit
+#endif
 #include <time.h>
 #include "string_ext.h"
 #include "wzapp.h"
@@ -217,6 +220,12 @@ void debug_callback_file(void **data, const char *outputBuffer, code_part)
 	{
 		fprintf(logfile, "%s", outputBuffer);
 	}
+#if defined(WZ_UWP)
+	// a suspended app can be ended without notice, which would lose the buffered lines
+	// (and until the file is committed, the Device Portal reads it as empty)
+	fflush(logfile);
+	_commit(_fileno(logfile));
+#endif
 }
 
 static WzString replaceUsernameInPath(WzString path)

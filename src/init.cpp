@@ -779,6 +779,19 @@ bool rebuildSearchPath(searchPathMode mode, bool force)
 			}
 		}
 
+#if defined(WZ_UWP)
+		if (mode == mod_campaign)
+		{
+			// (sequences.wz is not in the package; it goes in the app's LocalState folder)
+			static bool reportedVideos = false;
+			if (!reportedVideos)
+			{
+				debug(LOG_INFO, "Campaign videos (sequences.wz): %s", PHYSFS_exists("sequences/devastation.ogg") ? "found" : "not found");
+				reportedVideos = true;
+			}
+		}
+#endif
+
 		ActivityManager::instance().rebuiltSearchPath();
 	}
 	return true;

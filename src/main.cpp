@@ -23,6 +23,9 @@
 
 // Get platform defines before checking for them!
 #include "lib/framework/wzapp.h"
+#if defined(WZ_UWP)
+# include "platforms/w10m/uwp_helpers.h"
+#endif
 
 #if defined(WZ_OS_WIN)
 #  if defined( _MSC_VER )
@@ -1225,7 +1228,25 @@ void mainLoop()
 
 bool getUTF8CmdLine(int *const _utfargc WZ_DECL_UNUSED, char *** const _utfargv WZ_DECL_UNUSED) // explicitely pass by reference
 {
-#ifdef WZ_OS_WIN
+#if defined(WZ_UWP)
+	// An app has no command line: SDL calls main() with no arguments at all.
+	// (allocated the way the desktop Windows code below does, for the same cleanup)
+	// (see wzUWPReadLaunchArgs for what stands in for one)
+	const std::vector<std::string> uwpLaunchArgs = wzUWPReadLaunchArgs();
+	*_utfargv = (char **)malloc(sizeof(char *) * (uwpLaunchArgs.size() + 2));
+	if (!*_utfargv)
+	{
+		abort();
+		return false;
+	}
+	(*_utfargv)[0] = strdup("warzone2100");
+	for (size_t i = 0; i < uwpLaunchArgs.size(); ++i)
+	{
+		(*_utfargv)[i + 1] = strdup(uwpLaunchArgs[i].c_str());
+	}
+	(*_utfargv)[uwpLaunchArgs.size() + 1] = nullptr;
+	*_utfargc = static_cast<int>(uwpLaunchArgs.size()) + 1;
+#elif defined(WZ_OS_WIN)
 	int wargc;
 	wchar_t **wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
 
@@ -1942,6 +1963,19 @@ int realmain(int argc, char *argv[])
 	}
 
 	// Find out where to find the data
+#if defined(WZ_UWP)
+	switch (wzUWPImportCampaignVideos())
+	{
+	case 1:
+		debug(LOG_INFO, "Moved sequences.wz (campaign videos) in from the Videos library");
+		break;
+	case -1:
+		debug(LOG_ERROR, "Could not move sequences.wz in from the Videos library");
+		break;
+	default:
+		break;
+	}
+#endif
 	scanDataDirs();
 
 	// Now we check the mods to see if they exist or not (specified on the command line)
