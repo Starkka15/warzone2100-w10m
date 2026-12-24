@@ -38,7 +38,9 @@ void wzUWPCaptureGraphicsDevice();
 // The arguments in LocalState\launch-args.txt (one per line), standing in for a command line.
 std::vector<std::string> wzUWPReadLaunchArgs();
 
-// Moves sequences.wz (the campaign videos) from the Videos library - its top folder, or a
-// "Warzone 2100" folder in it - into the app's LocalState folder, if it is not there yet.
-// Returns 1 if it did, 0 if there was nothing to do, -1 if it failed.
-int wzUWPImportCampaignVideos();
+// Copies sequences.wz (the campaign videos) from the Videos library - its top folder, or a
+// "Warzone 2100" folder in it - into the app's LocalState folder, if it is not there yet,
+// in the background.
+void wzUWPImportCampaignVideos();
+// 0: has not looked yet, 1: copying, 2: copied, 3: failed, 4: there and readable, 5: no file anywhere
+int wzUWPCampaignVideosImportState();

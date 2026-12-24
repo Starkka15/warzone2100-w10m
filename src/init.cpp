@@ -44,6 +44,9 @@
 #include "lib/sound/mixer.h"
 
 #include "init.h"
+#if defined(WZ_UWP)
+#include "platforms/w10m/uwp_helpers.h"
+#endif
 
 #include "input/manager.h"
 #include "advvis.h"
@@ -418,6 +421,9 @@ static bool WZ_PHYSFS_MountSearchPathWrapper(const char *newDir, const char *mou
 	{
 		// mount failed
 		auto errorCode = PHYSFS_getLastErrorCode();
+#if defined(WZ_UWP_TRACE_MOUNTS)
+		debug(LOG_INFO, "mount failed: %s: %s", newDir, PHYSFS_getErrorByCode(errorCode));
+#endif
 		if (errorCode != PHYSFS_ERR_NOT_FOUND)
 		{
 			const char* errorStr = PHYSFS_getErrorByCode(errorCode);
@@ -780,14 +786,17 @@ bool rebuildSearchPath(searchPathMode mode, bool force)
 		}
 
 #if defined(WZ_UWP)
-		if (mode == mod_campaign)
+		if (mode != mod_clean)
 		{
 			// (sequences.wz is not in the package; it goes in the app's LocalState folder)
-			static bool reportedVideos = false;
-			if (!reportedVideos)
+			// (only when it changes: this runs every time the game's files are loaded)
+			static int reportedVideos = -1;
+			const bool haveVideos = PHYSFS_exists("sequences/devastation.ogg") != 0;
+			const int videosState = (haveVideos ? 100 : 0) + wzUWPCampaignVideosImportState();
+			if (reportedVideos != videosState)
 			{
-				debug(LOG_INFO, "Campaign videos (sequences.wz): %s", PHYSFS_exists("sequences/devastation.ogg") ? "found" : "not found");
-				reportedVideos = true;
+				reportedVideos = videosState;
+				debug(LOG_INFO, "Campaign videos (sequences.wz): %s (import state %d)", haveVideos ? "found" : "not found", wzUWPCampaignVideosImportState());
 			}
 		}
 #endif

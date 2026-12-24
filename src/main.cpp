@@ -1964,17 +1964,7 @@ int realmain(int argc, char *argv[])
 
 	// Find out where to find the data
 #if defined(WZ_UWP)
-	switch (wzUWPImportCampaignVideos())
-	{
-	case 1:
-		debug(LOG_INFO, "Moved sequences.wz (campaign videos) in from the Videos library");
-		break;
-	case -1:
-		debug(LOG_ERROR, "Could not move sequences.wz in from the Videos library");
-		break;
-	default:
-		break;
-	}
+	wzUWPImportCampaignVideos();
 #endif
 	scanDataDirs();
 

@@ -121,44 +121,73 @@ std::vector<std::string> wzUWPReadLaunchArgs()
 // The campaign videos (sequences.wz, a separate download) belong in the app's LocalState
 // folder, which nothing but the app can write to on a phone. So the file is taken from the
 // Videos library, where it can be put over USB or by any file manager: "sequences.wz" there,
-// or in a "Warzone 2100" folder, is moved into LocalState.
+// or in a "Warzone 2100" folder.
+// It is copied, not moved: a file that is moved keeps the permissions it had in the library,
+// and the game (which opens files itself, not through the Windows Runtime) cannot read it.
+// A copy that an earlier build moved in is repaired the same way.
+// All of it happens on a thread of its own - the copy takes far longer than an app may take
+// to start. The videos are there the next time the campaign's files are loaded.
 #include <ppltasks.h>
 #include <thread>
-int wzUWPImportCampaignVideos()
+#include <atomic>
+#include <cstdio>
+static std::atomic<int> campaignVideosImportState{0};
+
+void wzUWPImportCampaignVideos()
 {
-	int result = 0; // 0: nothing to import, 1: imported, -1: failed
-	// (waiting on Windows Runtime tasks is not allowed on the app's main thread)
-	std::thread worker([&result]() {
+	std::thread worker([]() {
 		using namespace Windows::Storage;
+		using concurrency::create_task;
 		try
 		{
 			StorageFolder^ local = ApplicationData::Current->LocalFolder;
-			if (concurrency::create_task(local->TryGetItemAsync(L"sequences.wz")).get() != nullptr)
+			StorageFile^ source = nullptr;
+			IStorageItem^ item = create_task(local->TryGetItemAsync(L"sequences.wz")).get();
+			if (item != nullptr && item->IsOfType(StorageItemTypes::File))
 			{
-				return; // already have them
-			}
-			StorageFolder^ videos = KnownFolders::VideosLibrary;
-			IStorageItem^ item = concurrency::create_task(videos->TryGetItemAsync(L"sequences.wz")).get();
-			if (item == nullptr)
-			{
-				IStorageItem^ folder = concurrency::create_task(videos->TryGetItemAsync(L"Warzone 2100")).get();
-				if (folder != nullptr && folder->IsOfType(StorageItemTypes::Folder))
+				FILE* direct = _wfopen(item->Path->Data(), L"rb");
+				if (direct != nullptr)
 				{
-					item = concurrency::create_task(safe_cast<StorageFolder^>(folder)->TryGetItemAsync(L"sequences.wz")).get();
+					fclose(direct);
+					campaignVideosImportState = 4;
+					return; // have them, and can read them
 				}
+				source = safe_cast<StorageFile^>(item);
 			}
-			if (item == nullptr || !item->IsOfType(StorageItemTypes::File))
+			else
 			{
-				return;
+				StorageFolder^ videos = KnownFolders::VideosLibrary;
+				item = create_task(videos->TryGetItemAsync(L"sequences.wz")).get();
+				if (item == nullptr)
+				{
+					IStorageItem^ folder = create_task(videos->TryGetItemAsync(L"Warzone 2100")).get();
+					if (folder != nullptr && folder->IsOfType(StorageItemTypes::Folder))
+					{
+						item = create_task(safe_cast<StorageFolder^>(folder)->TryGetItemAsync(L"sequences.wz")).get();
+					}
+				}
+				if (item == nullptr || !item->IsOfType(StorageItemTypes::File))
+				{
+					campaignVideosImportState = 5;
+					return;
+				}
+				source = safe_cast<StorageFile^>(item);
 			}
-			concurrency::create_task(safe_cast<StorageFile^>(item)->MoveAsync(local, L"sequences.wz", NameCollisionOption::ReplaceExisting)).get();
-			result = 1;
+			campaignVideosImportState = 1;
+			StorageFile^ copy = create_task(source->CopyAsync(local, L"sequences.wz.part", NameCollisionOption::ReplaceExisting)).get();
+			create_task(source->DeleteAsync(StorageDeleteOption::PermanentDelete)).get();
+			create_task(copy->RenameAsync(L"sequences.wz", NameCollisionOption::ReplaceExisting)).get();
+			campaignVideosImportState = 2;
 		}
 		catch (Platform::Exception^)
 		{
-			result = -1;
+			campaignVideosImportState = 3;
 		}
 	});
-	worker.join();
-	return result;
+	worker.detach();
+}
+
+int wzUWPCampaignVideosImportState()
+{
+	return campaignVideosImportState;
 }

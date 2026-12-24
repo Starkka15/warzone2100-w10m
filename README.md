@@ -24,7 +24,9 @@ This fork is Warzone 2100 4.7.0 built as a UWP app for Windows 10 Mobile phones 
 - Phone defaults: classic terrain, 512 textures, object shadows off. ETC2 texture compression is off (that ANGLE crashes on it).
 - On-screen touch controls (`src/touchcontrols.cpp`).
 
-**Not working yet:** campaign videos, translations (English only), the crash handler.
+**Campaign videos:** they are a separate download. Get `standard-quality-en-sequences.wz` from [wz-sequences](https://github.com/Warzone2100/wz-sequences/releases), rename it to `sequences.wz` and put it in the phone's Videos folder. The game copies it into its own data the next time it starts (leave it on the menu for a couple of minutes), and has the videos from the start after that.
+
+**Not working yet:** translations (English only), the crash handler.
 
 **Build:** Visual Studio 2022 with the UWP and ARM tools, Windows SDK 10.0.22621, and a vcpkg checkout at the `builtin-baseline` of `vcpkg.json` (set `WZ_VCPKG_ROOT`). Then, in `platforms/w10m`: `build-deps.cmd arm`, `build.cmd arm`, `package.ps1 -Arch arm -Version 4.7.0.x`. `deploy.ps1` installs over the Device Portal and fetches logs and crash dumps.
 
